@@ -23,6 +23,7 @@ from shared.permissions import (
 )
 from shared.session_state import get_state
 from shared.shell_state import VirtualShellState
+from shared.ai_fallback import generate_fallback_output
 from shared.shell import resolve_cd
 from shared.shell_syntax import (
     FILTERS,
@@ -1554,6 +1555,15 @@ def _decide_command(
             if len(plan.content.encode("utf-8")) > max_out:
                 plan.content = plan.content.encode("utf-8")[:max_out].decode("utf-8", errors="replace")
             return plan
+
+    # No static handler claimed it. Try one LLM call for a plausible
+    # response before falling back to the blanket "command not found" --
+    # see shared/ai_fallback.py. Disabled by default; any failure mode
+    # (feature off, no key, timeout, per-session cap) returns None here.
+    ai_output = generate_fallback_output(session_id, cmd, ctx.cwd, username)
+    if ai_output is not None:
+        return ResponsePlan("ai_fallback", ai_output, "0")
+
     return ResponsePlan("command_not_found", f"bash: {ctx.base}: command not found\n", "127")
 
 def _base(p: str) -> str:

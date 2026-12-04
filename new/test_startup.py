@@ -32,6 +32,7 @@ APP_MODULES = (
     "shared.shell",
     "shared.shell_syntax",
     "shared.response_engine",
+    "shared.ai_fallback",
     "shared.events",
     "shared.logger",
     "shared.mitre",

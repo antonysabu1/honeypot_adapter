@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from shared.connection_manager import forget_session_commands
 from shared.session_state import drop_state
+from shared.ai_fallback import forget_ai_fallback_calls
 
 
 def create_session_id() -> str:
@@ -52,6 +53,7 @@ class SessionTracker:
         # The core owns per-session VirtualOS state; release it with the session.
         drop_state(session_id)
         forget_session_commands(session_id)
+        forget_ai_fallback_calls(session_id)
 
     def get_session(self, session_id: str) -> "dict | None":
         return self._sessions.get(session_id)

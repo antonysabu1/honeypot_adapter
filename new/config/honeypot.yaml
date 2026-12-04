@@ -4,3 +4,15 @@ db_path: logs/honeypot.db
 default_username: root
 default_protocol: ssh
 mime_type: text/plain
+
+# LLM fallback for commands no static shared/response_engine.py handler
+# recognises (see shared/ai_fallback.py). Off by default. When on, it calls
+# a locally-running Ollama server -- no API key, no third-party network
+# call, no per-call cost -- up to max_calls_per_session per session.
+ai_fallback:
+  enabled: false
+  ollama_url: http://localhost:11434/api/generate
+  model: llama3.2
+  max_lines: 20
+  timeout_seconds: 3
+  max_calls_per_session: 8

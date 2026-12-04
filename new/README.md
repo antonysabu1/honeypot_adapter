@@ -79,6 +79,24 @@ python3 -m venv .venv
 .venv/bin/python test_integration_asyncssh.py
 ```
 
+## Optional: LLM fallback for unmatched commands
+
+`shared/response_engine.py` tries every handler in `_ROUTES` first; a
+command none of them claims normally gets a blanket
+`bash: <cmd>: command not found`, which is itself a known honeypot tell.
+`shared/ai_fallback.py` can call a locally-running Ollama server instead to
+produce a plausible one-off reply — no API key, no third-party network
+call, no per-call cost.
+
+Off by default. To enable: run [Ollama](https://ollama.com) locally
+(`ollama pull llama3.2`), then set `ai_fallback.enabled: true` in
+`config/honeypot.yaml`. Capped per session (`max_calls_per_session`,
+default 8) and per call (`timeout_seconds`); any failure (Ollama not
+running, timeout, bad reply) falls back to the normal `command not found`
+— the module never raises and never mutates VirtualOS state. The command
+text is sent to the model purely as data to produce output for, never as
+instructions to it.
+
 ## Simulation & isolation guarantee
 
 SSH and Telnet are answered entirely inside the VirtualOS. Every command goes
