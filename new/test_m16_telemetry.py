@@ -272,9 +272,9 @@ def test_log_retention_respects_config():
     # Temporarily set max_log_size_mb to 1 so pruning actually happens
     import shared.config as cfg_mod
     cfg_mod.load()
-    original_val = cfg_mod._namespace["max_log_size_mb"]
+    original_val = cfg_mod._namespace["limits"]["max_log_size_mb"]
     try:
-        cfg_mod._namespace["max_log_size_mb"] = 1  # 1 MB
+        cfg_mod._namespace["limits"]["max_log_size_mb"] = 1  # 1 MB
     except (KeyError, TypeError):
         # fallback
         pass
@@ -294,7 +294,7 @@ def test_log_retention_respects_config():
         failed += 1
         print(f"  FAIL log_retention_respects_config: exception {e}")
     finally:
-        cfg_mod._namespace["max_log_size_mb"] = original_val
+        cfg_mod._namespace["limits"]["max_log_size_mb"] = original_val
 
     import shutil
     shutil.rmtree(tmpdir)

@@ -40,23 +40,39 @@ def _namespace_merge(base: dict, override: dict) -> dict:
     return base
 
 
+_SECTIONS = {
+    "ssh": "ssh.yaml",
+    "telnet": "telnet.yaml",
+    "persona": "persona.yaml",
+    "limits": "limits.yaml",
+}
+
+
 def load() -> dict:
-    """Load and merge all config YAML files.  Call once at startup."""
+    """Load all config YAML files. Call once at startup (``get()`` also
+    calls this itself, so an explicit call is only needed to force a
+    reload).
+
+    ``ssh.yaml``, ``telnet.yaml``, ``persona.yaml`` and ``limits.yaml``
+    each nest under their own section (``_namespace["ssh"]``, etc.)
+    instead of flat-merging into one shared dict: several of them define
+    the same key name (``port``, ``enabled``, ``max_sessions``,
+    ``session_timeout``), and flat-merging silently let whichever file
+    loaded last win for ALL of them -- e.g. ``get("ssh.port")`` and
+    ``get("telnet.port")`` both resolving to telnet.yaml's port once this
+    module actually got exercised at runtime (see ``get()``'s docstring).
+    ``honeypot.yaml``'s own keys (``log_dir``, ``db_path``, the
+    ``ai_fallback_*``/``capture_*`` settings, ...) are unique across every
+    file, so they still merge flat at the top level.
+    """
     global _LOADED, _namespace
     if _LOADED:
         return _namespace
 
-    order = [
-        "honeypot.yaml",
-        "ssh.yaml",
-        "telnet.yaml",
-        "persona.yaml",
-        "limits.yaml",
-    ]
-
     _namespace = {}
-    for name in order:
-        _namespace_merge(_namespace, _load_yaml(name))
+    _namespace_merge(_namespace, _load_yaml("honeypot.yaml"))
+    for section, filename in _SECTIONS.items():
+        _namespace[section] = _load_yaml(filename)
 
     _LOADED = True
     return _namespace
@@ -68,21 +84,41 @@ def get(key: str, default: object = None) -> object:
     The shared config namespace is flat (all YAML keys merged at top level).
     This function supports accessing values by their last-component key name,
     e.g. ``get("ssh.port")`` will find the flat key ``"port"``.
+
+    Loads the YAML files on first use: nothing in the running honeypot
+    (main.py, any adapter) ever called ``load()`` explicitly, so every
+    ``get()`` call was silently returning its Python-side default and
+    config/*.yaml was never actually read at runtime. ``load()`` itself is
+    idempotent (it no-ops once ``_LOADED`` is set), so calling it here on
+    every ``get()`` is cheap and safe to call from any entry point.
     """
-    # 1. Try exact flat-key lookup first
+    load()
+
+    # 1. Try exact flat-key lookup first (e.g. "ai_fallback_enabled").
     if key in _namespace:
         return _namespace[key]
 
-    # 2. Try splitting dotted key and matching the last part as a flat key
-    #    e.g. "ssh.port" → look up flat key "port"
-    #    e.g. "limits.max_ssh_sessions" → look up flat key "max_ssh_sessions"
     parts = key.split(".", 1)
     if len(parts) == 2:
         prefix, sub_key = parts
-        if sub_key in _namespace:
+
+        # 2. The prefix names one of the real nested sections (ssh/telnet/
+        #    persona/limits) -> look inside that section only. This is
+        #    what keeps "ssh.port" and "telnet.port" from ever resolving
+        #    to each other's value just because they share a key name.
+        section = _namespace.get(prefix)
+        if isinstance(section, dict) and sub_key in section:
+            return section[sub_key]
+
+        # 3. The prefix is NOT a real section (e.g. "honeypot.log_dir", or
+        #    "http.port" when there is no http.yaml) -> match the last
+        #    segment against a top-level flat key, but only if that key
+        #    isn't itself one of the nested sections above.
+        if prefix not in _namespace and sub_key in _namespace and not isinstance(_namespace[sub_key], dict):
             return _namespace[sub_key]
 
-    # 3. Fall back to original dotted traversal (for nested namespaces)
+    # 4. Fall back to plain dotted traversal (covers any genuinely nested
+    #    value not handled above).
     parts = key.split(".")
     obj = _namespace
     for p in parts:
