@@ -1806,10 +1806,23 @@ def _decide_command(
         )
     _base_tokens = shell_tokenize(cmd) if cmd else []
     _cwd = parameters.get('cwd', shell_state.cwd)
+
+    # `FOO=bar` (bare, or in front of a command): consumed and applied to
+    # the session's environment before anything else runs. Only when this
+    # actually found one or more leading assignments do we rebuild
+    # base/args from what's left -- otherwise base/args keep coming from
+    # their normal sources, unchanged, for every ordinary command line.
+    _after_assign = _consume_assignments(_base_tokens, shell_state.env) if _base_tokens else []
+    if len(_after_assign) != len(_base_tokens):
+        _base_tokens = _after_assign
+        _raw_args = _base_tokens[1:] if _base_tokens else []
+    else:
+        _raw_args = parameters.get('args', [])
+
     ctx = _Ctx(
         cmd=cmd,
-        base=_base_tokens[0] if _base_tokens else '',
-        args=_expand_globs(parameters.get('args', []), _cwd, fs),
+        base=_expand_vars_str(_base_tokens[0], shell_state.env) if _base_tokens else '',
+        args=_expand_globs(_expand_vars(_raw_args, shell_state.env), _cwd, fs),
         cwd=_cwd,
         fs=fs,
         username=username,
@@ -1826,6 +1839,11 @@ def _decide_command(
     # Increment command count after the check (whether or not the command succeeds)
     if session_id:
         _increment_session_command_count(session_id)
+    if not ctx.base:
+        # The whole line was one or more `FOO=bar` assignments: real bash
+        # runs no command and reports success, silently -- not
+        # "bash: : command not found".
+        return ResponsePlan('command_output', '', '0')
     for handler in _ROUTES:
         plan = handler(ctx)
         if plan is not None:
@@ -1894,6 +1912,43 @@ def _expand_glob_arg(arg: str, cwd: str, fs: FakeFilesystem) -> list:
 
     prefix = dir_part + "/" if dir_part else ""
     return [prefix + n for n in matches]
+
+
+_ASSIGN_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*=')
+_VAR_RE = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)')
+
+
+def _consume_assignments(tokens: list, env: dict) -> list:
+    """Strip and apply any leading `NAME=value` tokens (`FOO=bar cmd ...`,
+    or a bare `FOO=bar` with nothing after it), the way bash sets them in
+    the environment before running whatever command follows -- here,
+    persisted directly into the session's shell_state.env rather than
+    scoped to just one command, which is close enough for a honeypot and
+    keeps this to one small, local change. Returns the remaining tokens.
+    """
+    i = 0
+    while i < len(tokens) and _ASSIGN_RE.match(tokens[i]):
+        name, value = tokens[i].split('=', 1)
+        env[name] = value
+        i += 1
+    return tokens[i:]
+
+
+def _expand_vars_str(s: str, env: dict) -> str:
+    """Expand `$VAR`/`${VAR}` the way bash does, an unset variable
+    expanding to an empty string.
+
+    `shell_tokenize` already strips quotes before this ever runs, so the
+    real-bash distinction between single quotes (no expansion) and double
+    quotes/unquoted (expansion) is lost -- every `$VAR`-looking token
+    gets expanded regardless of how it was quoted. Same tier of known
+    limitation as glob expansion's quoted-pattern gap.
+    """
+    return _VAR_RE.sub(lambda m: env.get(m.group(1) or m.group(2), ''), s)
+
+
+def _expand_vars(args: list, env: dict) -> list:
+    return [_expand_vars_str(a, env) for a in args]
 
 
 def _expand_globs(args: list, cwd: str, fs: FakeFilesystem) -> list:
