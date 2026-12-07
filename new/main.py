@@ -102,4 +102,13 @@ if __name__ == "__main__":
         print("=" * 50)
         ssh_thread = threading.Thread(target=run_paramiko_ssh, daemon=True)
         ssh_thread.start()
-        asyncio.run(telnet_server.start_server(port=_TELNET_PORT))
+        telnet_ok = asyncio.run(
+            _listen("Telnet", lambda: telnet_server.start_server(port=_TELNET_PORT))
+        )
+        if not telnet_ok:
+            # Telnet's own bind failure must not take the SSH/HTTP listeners
+            # that already started down with it. SSH runs in a daemon
+            # thread, which otherwise dies the instant this function
+            # returns, so keep the process alive for as long as SSH is
+            # still serving instead of just falling through and exiting.
+            ssh_thread.join()
