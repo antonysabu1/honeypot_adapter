@@ -1786,11 +1786,15 @@ def _decide_command(
     fs: FakeFilesystem,
     username: str,
     shell_state: "VirtualShellState | None",
+    _subst_depth: int = 0,
 ) -> ResponsePlan:
     """Answer ONE command (no sequencing, pipes or redirection).
 
     Every command lives in its own small handler in _ROUTES, tried in order, so
     a single command can be read and changed without scanning the rest.
+
+    `_subst_depth` is internal bookkeeping for $(...)/backtick command
+    substitution's recursion cap; external callers never pass it.
     """
     if shell_state is None:
         shell_state = VirtualShellState(
@@ -1804,25 +1808,44 @@ def _decide_command(
             shell='/bin/bash',
             term='xterm-256color',
         )
-    _base_tokens = shell_tokenize(cmd) if cmd else []
+    # $(...) / backtick substitution runs on the RAW line, before
+    # tokenizing: shlex has no idea `$(cat /etc/hostname)` is one unit,
+    # so splitting first would tear a multi-word inner command apart at
+    # its own spaces before substitution ever saw the whole thing.
+    _cmd_subst = _expand_cmdsubst_str(
+        cmd, protocol, session_id, fs, username, shell_state, _subst_depth
+    ) if cmd else cmd
+    _had_subst = _cmd_subst != cmd
+    _base_tokens = shell_tokenize(_cmd_subst) if _cmd_subst else []
     _cwd = parameters.get('cwd', shell_state.cwd)
 
     # `FOO=bar` (bare, or in front of a command): consumed and applied to
     # the session's environment before anything else runs. Only when this
-    # actually found one or more leading assignments do we rebuild
-    # base/args from what's left -- otherwise base/args keep coming from
-    # their normal sources, unchanged, for every ordinary command line.
+    # actually found one or more leading assignments -- or substitution
+    # changed the line, making the caller's own pre-split `args` stale --
+    # do we rebuild base/args from what's left; otherwise they keep
+    # coming from their normal sources, unchanged, for every ordinary
+    # command line.
     _after_assign = _consume_assignments(_base_tokens, shell_state.env) if _base_tokens else []
-    if len(_after_assign) != len(_base_tokens):
+    _args_param = parameters.get('args')
+    if len(_after_assign) != len(_base_tokens) or _had_subst or _args_param is None:
+        # Rebuild from the (possibly substitution-/assignment-adjusted)
+        # tokens whenever the caller didn't explicitly provide `args` at
+        # all -- true for every recursive call this module makes into
+        # itself (command substitution, pipeline stages), which pass
+        # only `cmd` and let it re-derive args from that same string.
         _base_tokens = _after_assign
         _raw_args = _base_tokens[1:] if _base_tokens else []
     else:
-        _raw_args = parameters.get('args', [])
+        _raw_args = _args_param
+
+    _base_word = _expand_vars_str(_base_tokens[0], shell_state.env) if _base_tokens else ''
+    _args_vars = _expand_vars(_raw_args, shell_state.env)
 
     ctx = _Ctx(
-        cmd=cmd,
-        base=_expand_vars_str(_base_tokens[0], shell_state.env) if _base_tokens else '',
-        args=_expand_globs(_expand_vars(_raw_args, shell_state.env), _cwd, fs),
+        cmd=_cmd_subst,
+        base=_base_word,
+        args=_expand_globs(_args_vars, _cwd, fs),
         cwd=_cwd,
         fs=fs,
         username=username,
@@ -1949,6 +1972,93 @@ def _expand_vars_str(s: str, env: dict) -> str:
 
 def _expand_vars(args: list, env: dict) -> list:
     return [_expand_vars_str(a, env) for a in args]
+
+
+_MAX_SUBST_DEPTH = 6
+_MAX_SUBST_PER_STRING = 20
+
+
+def _find_cmdsubst(s: str):
+    """Locate the first `$(...)` or `` `...` `` in `s`.
+
+    Returns `(start, end, inner_text)` for the first one found (`end` is
+    exclusive), or `None` if there isn't one. `$(...)` is scanned with a
+    paren counter so nested parens (`$(echo $(date))`) resolve correctly;
+    backticks don't nest (matching real bash, which requires escaping to
+    nest them) -- the first matching backtick closes it.
+
+    Known limitation: this only runs *inside* _decide_command, after the
+    outer line has already been split on `;`/`|`/`&&`/`||`/redirection by
+    has_shell_syntax/_tokenize/parse_segment -- none of which know a
+    `|` or `;` might actually be *inside* a `$(...)` span rather than a
+    real operator of the outer line. `echo $(cat f | head -1)` therefore
+    gets mis-split before substitution ever sees the whole thing (the
+    inner pipe is treated as the outer line's own pipe). The result is
+    always safe -- no real execution, no crash -- just visibly wrong
+    output for an inner command that itself uses shell syntax. Properly
+    fixing this means masking `$(...)`/backtick spans with placeholders
+    before the outer split and unmasking per-segment afterward, threaded
+    through decide_line/_run_segment/_run_pipeline/_decide_command; a
+    deliberately deferred, separate piece of work (see
+    test_command_substitution.py's documented-limitation cases).
+    """
+    paren = s.find("$(")
+    tick = s.find("`")
+    if paren == -1 and tick == -1:
+        return None
+    if paren != -1 and (tick == -1 or paren < tick):
+        depth = 1
+        i = paren + 2
+        while i < len(s) and depth > 0:
+            if s[i] == "(":
+                depth += 1
+            elif s[i] == ")":
+                depth -= 1
+            i += 1
+        if depth != 0:
+            return None  # unbalanced -- leave as literal text
+        return paren, i, s[paren + 2:i - 1]
+    end_tick = s.find("`", tick + 1)
+    if end_tick == -1:
+        return None
+    return tick, end_tick + 1, s[tick + 1:end_tick]
+
+
+def _expand_cmdsubst_str(
+    s: str, protocol: str, session_id: str, fs: FakeFilesystem,
+    username: str, shell_state: "VirtualShellState | None", depth: int,
+) -> str:
+    """Expand `$(...)` / backtick command substitution by actually
+    running the inner command through this same decision engine and
+    splicing its (trailing-newline-stripped) output back in -- never the
+    host shell, same VirtualOS seam as everything else.
+
+    Runs the inner command against a *copy* of `shell_state`: command
+    substitution is a subshell in real bash, so a `cd` or variable
+    assignment inside `$(...)` must never leak back into the outer
+    command. `_subst_depth` bounds recursion (`$(echo $(echo ...))`)
+    independently of quoting, which -- same limitation as $VAR and glob
+    expansion -- is already lost by the time this runs.
+    """
+    if depth >= _MAX_SUBST_DEPTH or shell_state is None:
+        return s
+    for _ in range(_MAX_SUBST_PER_STRING):
+        found = _find_cmdsubst(s)
+        if found is None:
+            break
+        start, end, inner = found
+        try:
+            inner_state = shell_state.copy()
+            plan, _ = decide_line(
+                protocol, session_id, inner.strip(), {"cwd": inner_state.cwd},
+                fs, username=username, shell_state=inner_state,
+                _subst_depth=depth + 1,
+            )
+            output = plan.content
+        except Exception:
+            output = ""
+        s = s[:start] + output.rstrip("\n") + s[end:]
+    return s
 
 
 def _expand_globs(args: list, cwd: str, fs: FakeFilesystem) -> list:
@@ -2180,20 +2290,26 @@ def decide_line(
     fs: FakeFilesystem,
     username: str = "root",
     shell_state: "VirtualShellState | None" = None,
+    _subst_depth: int = 0,
 ) -> tuple[ResponsePlan, str]:
     """Answer a full command line; returns (plan, resulting cwd).
 
-    Reached through decide_response(); called directly only by tests. `;`
-    always continues, `&&` continues only after a zero status, `||` only
-    after a non-zero one. The exit status is that of the last segment actually
-    executed, and output is the concatenation of every segment that ran.
-    A session's shell state follows every `cd` and `export` along the line.
+    Reached through decide_response(); called directly only by tests (and
+    recursively, by $(...)/backtick command substitution -- see
+    _expand_cmdsubst_str). `;` always continues, `&&` continues only
+    after a zero status, `||` only after a non-zero one. The exit status
+    is that of the last segment actually executed, and output is the
+    concatenation of every segment that ran. A session's shell state
+    follows every `cd` and `export` along the line.
+
+    `_subst_depth` is internal bookkeeping for command substitution's
+    recursion cap; external callers never pass it.
     """
     cwd = parameters.get("cwd", shell_state.cwd if shell_state is not None else "/")
     if not has_shell_syntax(action):
         # One plain command: unchanged single-command behaviour.
         plan = _decide_command(protocol, session_id, action.strip(), parameters,
-                               fs, username, shell_state)
+                               fs, username, shell_state, _subst_depth)
         return plan, shell_state.cwd if shell_state is not None else cwd
 
     tokens = _tokenize(action)

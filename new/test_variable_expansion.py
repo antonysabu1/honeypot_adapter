@@ -55,11 +55,11 @@ r = run("VAR2=chained; echo $VAR2")
 assert r.content == "chained", r.content
 print("✓ assignment persists across a ; within the same line")
 
-# $(...) / backticks are a separate, not-yet-implemented feature --
-# still printed literally, unaffected by this change.
+# $(...) / backticks were a separate feature, not yet implemented when
+# this test was first written -- now covered by test_command_substitution.py.
 r = run("echo $(whoami)")
-assert r.content == "$(whoami)", r.content
-print("✓ $(...) command substitution is untouched (still literal, as documented)")
+assert r.content == "root", r.content
+print("✓ $(...) command substitution now actually runs (see test_command_substitution.py)")
 
 drop_state(SID)
 print("All variable-expansion tests passed.")
