@@ -988,13 +988,10 @@ def _cmd_strings(ctx: _Ctx) -> ResponsePlan | None:
         return ResponsePlan('command_output', 'ELF\n', '0')
     return None
 
-def _cmd_base64(ctx: _Ctx) -> ResponsePlan | None:
-    if ctx.base == 'base64':
-        p = _file_operand(ctx.args, ctx.cwd)
-        if p is None:
-            return ResponsePlan('command_not_found', "base64: invalid option -- 'd'\n", '127')
-        return ResponsePlan('command_output', 'REPLACE_BASE64\n', '0')
-    return None
+    # base64 is handled by _cmd_view + apply_filter (shared.shell_syntax),
+    # the same seam `grep`/`head`/`cut`/... use, so the standalone form
+    # (`base64 -d file`) and the piped form (`echo ... | base64 -d`) can
+    # never drift apart. See FILTERS in shell_syntax.py.
 
 def _cmd_openssl(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'openssl':
@@ -1678,7 +1675,6 @@ _ROUTES: tuple = (
     _cmd_type,
     _cmd_which,
     _cmd_strings,
-    _cmd_base64,
     _cmd_openssl,
     _cmd_systemctl,
     _cmd_service,

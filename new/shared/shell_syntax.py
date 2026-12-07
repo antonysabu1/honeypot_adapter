@@ -11,16 +11,19 @@ visible output, `cmd > /tmp/x` writes into the fake filesystem, and
 touch the real filesystem or network; the only writable thing is the fake tree.
 """
 
+import base64 as _base64
 import re
 from dataclasses import dataclass
 
 DEVNULL = "/dev/null"
 
-# Longest first, so `2>&1` is not read as `2>` followed by `&1`.
-_OPERATORS = ("2>&1", "&>>", "2>>", "1>>", "2>", "1>", "&>", ">>", ">")
+# Longest first, so `2>&1` is not read as `2>` followed by `&1`, and `>&`
+# (bash's older, csh-compatible spelling of `&>` -- both merge stdout and
+# stderr into one target) is checked before plain `>` for the same reason.
+_OPERATORS = ("2>&1", "&>>", ">&", "2>>", "1>>", "2>", "1>", "&>", ">>", ">")
 
 # Filters a pipeline may hand text to. Anything else is refused, not guessed.
-FILTERS = ("cat", "grep", "head", "tail", "cut", "sort", "uniq", "wc")
+FILTERS = ("cat", "grep", "head", "tail", "cut", "sort", "uniq", "wc", "base64")
 
 
 @dataclass
@@ -148,7 +151,7 @@ def _set_target(red: Redirect, op: str, target: str) -> None:
     if op == "<":
         red.stdin_target = target
         return
-    if op in ("&>", "&>>"):
+    if op in ("&>", "&>>", ">&"):
         red.stdout_target = red.stderr_target = target
         red.append = op == "&>>"
     elif op in ("2>", "2>>"):
@@ -295,6 +298,17 @@ def apply_filter(stage: str, text: str) -> tuple[str, str] | None:
             for parts in (ln.split(delim) for ln in lines)
         ]
         return "".join(ln + "\n" for ln in out), "0"
+
+    if name == "base64":
+        decode = "-d" in args or "--decode" in args
+        try:
+            if decode:
+                out = _base64.b64decode(text.strip(), validate=False).decode("utf-8", errors="replace")
+            else:
+                out = _base64.b64encode(text.encode("utf-8")).decode("ascii")
+        except Exception:  # malformed base64 input
+            return "base64: invalid input\n", "1"
+        return out if out.endswith("\n") else out + "\n", "0"
 
     if name == "wc":
         if "-l" in args:
