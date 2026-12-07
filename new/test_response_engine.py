@@ -2,6 +2,7 @@ import sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from shared.response_engine import decide_response, ResponsePlan
 from shared.filesystem import FakeFilesystem
+from shared.shell import parse_args
 fs = FakeFilesystem()
 
 
@@ -43,9 +44,17 @@ assert r.content == "admin", r.content
 print("✓ whoami returns login username")
 
 
-r = decide_response("ssh", "uuid-123", "echo hello world", {"args": ["/root/hello", "/root/world"]}, fs)
+r = decide_response("ssh", "uuid-123", "echo hello world", {"args": ["hello", "world"]}, fs)
 assert r.content == "hello world", r.content
 print("✓ echo returns its argument")
+
+r = decide_response("ssh", "uuid-123", 'echo "hello world"', {"args": parse_args('echo "hello world"')}, fs)
+assert r.content == "hello world", r.content
+print("✓ echo strips quotes like a real shell, not literally")
+
+r = decide_response("ssh", "uuid-123", "echo -e hi", {"args": parse_args("echo -e hi")}, fs)
+assert r.content == "hi", r.content
+print("✓ echo -e doesn't echo the flag itself literally")
 
 
 r = decide_response("ssh", "uuid-123", "id", {}, fs)

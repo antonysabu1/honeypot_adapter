@@ -24,7 +24,7 @@ from shared.permissions import (
 from shared.session_state import get_state
 from shared.shell_state import VirtualShellState
 from shared.ai_fallback import generate_fallback_output
-from shared.shell import resolve_cd
+from shared.shell import resolve_cd, parse_args, shell_tokenize
 from shared.shell_syntax import (
     FILTERS,
     apply_filter,
@@ -219,9 +219,18 @@ def _cmd_exit(ctx: _Ctx) -> ResponsePlan | None:
     return None
 
 def _cmd_echo(ctx: _Ctx) -> ResponsePlan | None:
-    if ctx.base == 'echo':
-        return ResponsePlan('command_output', ctx.cmd[5:].strip(), '0')
-    return None
+    if ctx.base != 'echo':
+        return None
+    # ctx.args is now shell-tokenized (quotes group a word and are removed,
+    # same as real bash), so joining with a single space reproduces real
+    # echo's word-splitting instead of printing the attacker's literal
+    # quote characters back at them. -n/-e/-E are consumed, not echoed
+    # literally, so `echo -e` (a known honeypot/bot probe string) doesn't
+    # print "-e" as if it were ordinary text.
+    args = list(ctx.args)
+    while args and args[0] in ('-n', '-e', '-E'):
+        args.pop(0)
+    return ResponsePlan('command_output', ' '.join(args), '0')
 
 def _login_username(ctx: _Ctx) -> str:
     """The identity presented at login (defaults to the persona's user)."""
@@ -1700,9 +1709,10 @@ def _decide_command(
             shell='/bin/bash',
             term='xterm-256color',
         )
+    _base_tokens = shell_tokenize(cmd) if cmd else []
     ctx = _Ctx(
         cmd=cmd,
-        base=cmd.split()[0] if cmd else '',
+        base=_base_tokens[0] if _base_tokens else '',
         args=parameters.get('args', []),
         cwd=parameters.get('cwd', shell_state.cwd),
         fs=fs,
@@ -1851,7 +1861,7 @@ def _run_pipeline(
         protocol,
         session_id,
         first,
-        {"args": first.split()[1:], "cwd": cwd},
+        {"args": parse_args(first), "cwd": cwd},
         fs,
         username,
         shell_state,

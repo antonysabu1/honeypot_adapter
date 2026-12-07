@@ -7,6 +7,7 @@ own line handling, or the SSH transports' cd logging.
 """
 
 import os
+import shlex
 from dataclasses import dataclass
 
 from shared.permissions import X, check
@@ -36,13 +37,30 @@ def prompt_for(cwd: str) -> str:
     return PROMPT_TEMPLATE.format(path=shorten_path(cwd))
 
 
+def shell_tokenize(cmd: str) -> list:
+    """Split a command line into words the way a real shell does: quotes
+    group a word and are removed, not kept as literal characters (`echo
+    "a b"` is one argument, `a b`, not the two-argument, quote-including
+    `"a` `b"` a plain `.split()` would produce).
+
+    Falls back to a plain whitespace split on unbalanced quotes -- a real
+    shell would prompt for the rest of the line, but a honeypot has no
+    more input to wait for, so a stray quote should never raise instead of
+    just being treated literally.
+    """
+    try:
+        return shlex.split(cmd)
+    except ValueError:
+        return cmd.split()
+
+
 def parse_args(cmd: str) -> list:
     """Split a command line into arguments, leaving flags and operands intact.
 
     Relative paths are resolved against the cwd inside the response engine, so
     nothing here is joined or rewritten.
     """
-    parts = cmd.split()
+    parts = shell_tokenize(cmd)
     return parts[1:] if len(parts) > 1 else []
 
 

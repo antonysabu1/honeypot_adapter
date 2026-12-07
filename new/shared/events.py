@@ -7,9 +7,10 @@ top-level keys. ``shared.logger.log_event()`` rejects any event carrying keys
 outside ``CONTRACT_KEYS``.
 """
 
-import shlex
 import uuid
 from datetime import datetime, timezone
+
+from shared.shell import shell_tokenize
 
 # The eleven top-level fields every event must carry (the adapter contract).
 CONTRACT_KEYS = (
@@ -74,10 +75,10 @@ def build_event(
 
 
 def _argv(command: str) -> list[str]:
-    try:
-        return shlex.split(command)
-    except ValueError:  # unbalanced quotes: keep what the attacker typed
-        return command.split()
+    # Same tokenizer shared.response_engine actually runs the command
+    # through, so telemetry's `name`/`args` never disagree with what was
+    # really executed.
+    return shell_tokenize(command)
 
 
 def command_parameters(command: str, redirect: str | None = None, capture: dict | None = None) -> dict:
