@@ -1,3 +1,4 @@
+import fnmatch
 import os
 import re
 
@@ -1769,11 +1770,12 @@ def _decide_command(
             term='xterm-256color',
         )
     _base_tokens = shell_tokenize(cmd) if cmd else []
+    _cwd = parameters.get('cwd', shell_state.cwd)
     ctx = _Ctx(
         cmd=cmd,
         base=_base_tokens[0] if _base_tokens else '',
-        args=parameters.get('args', []),
-        cwd=parameters.get('cwd', shell_state.cwd),
+        args=_expand_globs(parameters.get('args', []), _cwd, fs),
+        cwd=_cwd,
         fs=fs,
         username=username,
         identity=identity_for(fs, username),
@@ -1819,6 +1821,51 @@ def _resolve_path(path: str, cwd: str) -> str:
     if path.startswith("/"):
         return path
     return cwd.rstrip("/") + "/" + path
+
+
+_GLOB_CHARS = set("*?[")
+
+
+def _expand_glob_arg(arg: str, cwd: str, fs: FakeFilesystem) -> list:
+    """Expand one shell glob (`*`, `?`, `[seq]`) against the fake
+    filesystem, the way a real shell does before the command ever sees
+    it -- `rm /var/log/*` must see every real log name, not the literal
+    string "*".
+
+    Only the last path segment is treated as a pattern (`/var/*/access.log`,
+    a glob in a middle segment, is a known, documented limitation -- rare
+    in practice). Real bash also leaves quoted globs un-expanded
+    (`echo "*.txt"` prints the literal text); shell_tokenize already
+    strips quotes before this ever runs, so that distinction is lost and
+    every glob-looking argument is expanded regardless of whether it was
+    quoted. Accepted as a known limitation, same tier as `~other_user`
+    for tilde expansion.
+
+    No match -> returns `[arg]` unchanged, exactly as real bash passes a
+    non-matching pattern through literally rather than erroring.
+    """
+    if not any(c in arg for c in _GLOB_CHARS):
+        return [arg]
+
+    dir_part, _, pattern = arg.rpartition("/")
+    search_dir = _resolve_path(dir_part, cwd) if dir_part else cwd
+
+    names = fs.ls(search_dir)
+    if not pattern.startswith("."):
+        names = [n for n in names if not n.startswith(".")]
+    matches = [n for n in names if fnmatch.fnmatchcase(n, pattern)]
+    if not matches:
+        return [arg]
+
+    prefix = dir_part + "/" if dir_part else ""
+    return [prefix + n for n in matches]
+
+
+def _expand_globs(args: list, cwd: str, fs: FakeFilesystem) -> list:
+    expanded = []
+    for a in args:
+        expanded.extend(_expand_glob_arg(a, cwd, fs))
+    return expanded
 
 def _file_operand(args: list, cwd: str = "/") -> str | None:
     """The file the command was pointed at.
