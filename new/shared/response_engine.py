@@ -25,7 +25,7 @@ from shared.permissions import (
 from shared.session_state import get_state
 from shared.shell_state import VirtualShellState
 from shared.ai_fallback import generate_fallback_output
-from shared.shell import resolve_cd, parse_args, shell_tokenize
+from shared.shell import resolve_cd, parse_args, shell_tokenize, expand_tilde
 from shared.shell_syntax import (
     FILTERS,
     apply_filter,
@@ -1293,6 +1293,12 @@ def _cmd_history(ctx: _Ctx) -> ResponsePlan | None:
         p = '/root/.bash_history'
         if ctx.fs.exists(p) and not check(ctx.fs, p, ctx.identity, R):
             return _denied(f'history: cannot read {p}: Permission denied\n')
+        if '-c' in ctx.args:
+            # Real bash clears the in-memory history silently; an attacker
+            # trying to cover their tracks must actually see it take, not
+            # get the full history dumped back at them.
+            ctx.fs.write(p, '', append=False)
+            return ResponsePlan('command_output', '', '0')
         return ResponsePlan('command_output', ctx.fs.cat(p), '0')
     return None
 
@@ -1809,6 +1815,7 @@ def _dir(p: str) -> str:
     return "/".join(p.split("/")[:-1]) or "/"
 
 def _resolve_path(path: str, cwd: str) -> str:
+    path = expand_tilde(path)
     if path.startswith("/"):
         return path
     return cwd.rstrip("/") + "/" + path

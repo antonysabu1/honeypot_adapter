@@ -37,6 +37,27 @@ def prompt_for(cwd: str) -> str:
     return PROMPT_TEMPLATE.format(path=shorten_path(cwd))
 
 
+_HOME = "/root"  # the honeypot always presents a root shell (shared/session_state.py)
+
+
+def expand_tilde(path: str) -> str:
+    """Expand a leading `~` to the login user's home directory, the way a
+    real shell does before any further path resolution.
+
+    The honeypot always presents a root shell regardless of the login
+    user (see shared/session_state.py), so a bare `~` or `~/...` always
+    means `/root`. `~other_user` (another user's home) is not handled --
+    rare enough in practice to leave as a known limitation rather than
+    threading a UserDatabase lookup through every path-resolution call
+    site.
+    """
+    if path == "~":
+        return _HOME
+    if path.startswith("~/"):
+        return _HOME + path[1:]
+    return path
+
+
 def shell_tokenize(cmd: str) -> list:
     """Split a command line into words the way a real shell does: quotes
     group a word and are removed, not kept as literal characters (`echo
@@ -89,7 +110,7 @@ def resolve_cd(target: str, cwd: str, fs, identity=None) -> CdResult:
     this is only the policy.  When ``identity`` is supplied, entering the
     directory requires execute (search) permission on it and its ancestors.
     """
-    path = target or "/root"
+    path = expand_tilde(target) or "/root"
     if not path.startswith("/"):
         path = os.path.join(cwd, path)
     normalized = os.path.normpath(path)
