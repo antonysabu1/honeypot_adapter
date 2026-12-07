@@ -1050,6 +1050,60 @@ def _cmd_pip(ctx: _Ctx) -> ResponsePlan | None:
     # Default fallback - show pip-style output
     return ResponsePlan('command_output', 'Package    Version\n----------- -------\npip        24.0\nsetuptools 69.0.3\n', '0')
 
+_BUSYBOX_BANNER = (
+    "BusyBox v1.35.0 (2024-08-01 00:00:00 UTC) multi-call binary.\n"
+    "BusyBox is copyrighted by many authors between 1998-2015.\n"
+    "Licensed under GPLv2. See source distribution for detailed\n"
+    "copyright notices.\n\n"
+    "Usage: busybox [function [arguments]...]\n"
+    "   or: busybox --list[-full]\n"
+    "   or: function [arguments]...\n\n"
+    "\tBusyBox is a multi-call binary that combines many common Unix\n"
+    "\tutilities into a single executable.\n"
+)
+
+
+def _cmd_busybox(ctx: _Ctx) -> ResponsePlan | None:
+    """Emulate `busybox`/`/bin/busybox`, including its applet dispatch.
+
+    Mirai-family loaders probe a freshly-logged-in telnet shell with
+    `/bin/busybox ECCHI` (an applet name that does not exist) to confirm
+    they are talking to a real BusyBox and to find the exact text that
+    marks the end of a command's output. Falling through to this honeypot's
+    own `bash: ...: command not found` for that probe is itself a
+    fingerprinting tell -- a real BusyBox binary exists and answers with
+    `ECCHI: applet not found`, not a shell-level "not found". This handler
+    reproduces that distinction: an unrecognised applet gets BusyBox's own
+    wording, and a recognised one is answered by the same handler that
+    already emulates it as a bare command.
+    """
+    if ctx.base != 'busybox' and not ctx.base.endswith('/busybox'):
+        return None
+    if not ctx.args or ctx.args[0] in ('--help', '-h'):
+        return ResponsePlan('command_output', _BUSYBOX_BANNER, '0')
+
+    applet, *rest = ctx.args
+    sub_ctx = _Ctx(
+        cmd=(applet + ' ' + ' '.join(rest)).strip(),
+        base=applet,
+        args=rest,
+        cwd=ctx.cwd,
+        fs=ctx.fs,
+        username=ctx.username,
+        identity=ctx.identity,
+        shell_state=ctx.shell_state,
+    )
+    for handler in _ROUTES:
+        if handler is _cmd_busybox:
+            continue  # no busybox-in-busybox recursion
+        plan = handler(sub_ctx)
+        if plan is not None:
+            return plan
+    # BusyBox's own exact wording for an applet it doesn't implement --
+    # the specific text the Mirai/ECCHI probe is looking for.
+    return ResponsePlan('command_output', f"{applet}: applet not found\n", '1')
+
+
 def _wget_argv(base: str, args: list) -> tuple[str | None, str | None]:
     """Pull the URL and an explicit output filename out of wget/curl argv."""
     url = None
@@ -1575,6 +1629,7 @@ _ROUTES: tuple = (
     _cmd_cmake,
     _cmd_dpkg,
     _cmd_pip,
+    _cmd_busybox,
     _cmd_wget,
     _cmd_history,
     _cmd_ping,

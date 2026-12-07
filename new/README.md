@@ -125,6 +125,21 @@ Any failure (feature off, bad scheme, blocked host, timeout, oversized
 body) falls back to a plausible `wget`/`curl` failure message; the module
 never raises.
 
+## BusyBox / Mirai-family probe handling
+
+Mirai-family telnet loaders fingerprint a freshly-logged-in shell with
+`/bin/busybox ECCHI` — `ECCHI` is not a real applet, and a real BusyBox
+answers `ECCHI: applet not found`, not a shell-level `command not found`.
+Answering that probe the ordinary way is itself a honeypot tell that makes
+bots disconnect before dropping a payload. `_cmd_busybox` in
+`shared/response_engine.py` reproduces BusyBox's own behavior: a
+recognised applet (`busybox ls`, `busybox cat ...`) is answered by the
+same handler that already emulates it as a bare command; anything else
+gets BusyBox's own "applet not found" wording. A bare `busybox` call
+prints a plausible version/usage banner instead of `command not found`,
+and `/bin/busybox` now exists in the fake filesystem so `which`/`ls`/`file`
+see it. See `test_busybox.py`.
+
 ## Simulation & isolation guarantee
 
 SSH and Telnet are answered entirely inside the VirtualOS. Every command goes

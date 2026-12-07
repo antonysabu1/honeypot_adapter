@@ -495,7 +495,7 @@ class FakeFilesystem:
             "rmdir", "which", "stat", "strings", "base64", "openssl", "nc", "ncat",
             "ping", "wget", "curl", "ssh", "scp", "sftp", "kubectl", "ddrescue",
             "rsync", "rsyncd", "bash-completion", "sshd", "systemd-sysusers",
-            "tmpfiles.d",
+            "tmpfiles.d", "busybox",
         ):
             f(name, bin_d, f"fake {name} stub\n", mode=0o755)
 
