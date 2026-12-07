@@ -1343,6 +1343,15 @@ def _cmd_ping(ctx: _Ctx) -> ResponsePlan | None:
         return ResponsePlan('command_output', 'ping: icmp open socket: Operation not permitted\n', '127')
     return None
 
+def _cmd_sleep(ctx: _Ctx) -> ResponsePlan | None:
+    if ctx.base == 'sleep':
+        # Real sleep blocks silently and exits 0; it never actually waits
+        # here -- an attacker-controlled duration blocking the session's
+        # real thread for real time would be a resource-abuse vector of
+        # its own, and nothing downstream needs the delay to be real.
+        return ResponsePlan('command_output', '', '0')
+    return None
+
 def _cmd_ssh(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'ssh' or ctx.base == 'scp' or ctx.base == 'sftp' or (ctx.base == 'rsync'):
         return ResponsePlan('command_not_found', f'bash: {ctx.base}: command not found\n', '127')
@@ -1737,6 +1746,7 @@ _ROUTES: tuple = (
     _cmd_wget,
     _cmd_history,
     _cmd_ping,
+    _cmd_sleep,
     _cmd_ssh,
 )
 
@@ -1957,7 +1967,12 @@ def _consume_assignments(tokens: list, env: dict) -> list:
     i = 0
     while i < len(tokens) and _ASSIGN_RE.match(tokens[i]):
         name, value = tokens[i].split('=', 1)
-        env[name] = value
+        # The right-hand side expands against the *current* env before
+        # this assignment overwrites it -- real bash does this too, and
+        # it's exactly what a PATH-hijack ("PATH=/tmp:$PATH") or a
+        # persistence one-liner needs to actually work instead of
+        # literally setting the variable to the text "$PATH".
+        env[name] = _expand_vars_str(value, env)
         i += 1
     return tokens[i:]
 

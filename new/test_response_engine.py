@@ -87,4 +87,9 @@ assert ".bash_history" not in r.content and "flag.txt" in r.content, r.content
 print("✓ plain ls hides dotfiles")
 
 
+r = decide_response("ssh", "uuid-123", "sleep 100", {"args": ["100"]}, fs)
+assert r.status == "0" and r.content == "", r.content
+print("✓ sleep succeeds silently without actually blocking")
+
+
 print("\nALL RESPONSE ENGINE TESTS PASSED")

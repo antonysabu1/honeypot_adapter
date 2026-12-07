@@ -39,6 +39,18 @@ r2 = run("echo $X")
 assert r2.content == "world", r2.content
 print("✓ a leading assignment in front of a command still runs the command, and persists")
 
+# The right-hand side of an assignment must expand against the CURRENT
+# env before overwriting it -- otherwise a PATH-hijack/persistence
+# one-liner ("PATH=/tmp:$PATH") would literally set the variable to the
+# text "$PATH" instead of prepending to the real old value.
+r = run("echo $PATH")
+old_path = r.content
+r = run("PATH=/tmp:$PATH")
+assert r.status == "0" and r.content == "", r
+r2 = run("echo $PATH")
+assert r2.content == f"/tmp:{old_path}", r2.content
+print("✓ PATH=/tmp:$PATH expands the old value instead of setting it to literal text")
+
 # An unset variable expands to an empty string, not left as literal text.
 r = run("echo [$DOES_NOT_EXIST]")
 assert r.content == "[]", r.content
