@@ -77,20 +77,37 @@ below_cap = _expand_cmdsubst_str("echo $(whoami)", "ssh", SID, state.fs, "root",
 assert below_cap == "echo root", below_cap
 print("✓ recursion depth cap actually engages")
 
-# Known limitation (documented in _find_cmdsubst): an inner command that
-# itself uses shell syntax (|, ;, &&, ||, redirection) gets mis-split by
-# the OUTER line's own splitter before substitution ever runs, since
-# has_shell_syntax/_tokenize/parse_segment don't know a `|` or `;` might
-# be inside a $(...) span rather than a real operator of the outer line.
-# Always safe (no real execution, no crash) -- just visibly wrong output.
-# Pinned here so this is a known, deliberate scope boundary, not a
-# silent regression if it changes.
+# An inner command that itself uses shell syntax (|, ;, &&, ||,
+# redirection) used to get mis-split by the OUTER line's own splitter
+# before substitution ever ran, since has_shell_syntax/_tokenize/
+# parse_segment didn't know a `|` or `;` might be inside a $(...) span
+# rather than a real operator of the outer line. Fixed by masking every
+# $(...)/backtick span with a placeholder (see _mask_cmdsubst) before any
+# outer splitting, and only unmasking back to real text at the leaf
+# points (a command string, a redirect target, a `cd` target).
 r = run("echo $(cat /etc/passwd | head -1)")
-assert r.content != "root:x:0:0:root:/root:/bin/bash", (
-    "pipe-inside-$(...) now resolves correctly -- update this test "
-    "to assert the correct behavior and remove this limitation note"
-)
-print("✓ (known limitation, pinned) pipe inside $(...) does not resolve correctly yet")
+assert r.content == "root:x:0:0:root:/root:/bin/bash", r.content
+print("✓ a pipe inside $(...) now runs correctly, not mistaken for the outer line's own pipe")
+
+r = run("echo $(whoami; id)")
+assert "root" in r.content and "uid=0(root)" in r.content, r.content
+print("✓ a semicolon inside $(...) also runs both inner commands correctly")
+
+# Redirection inside $(...) is honored (the file is really written) and
+# correctly removes that output from what gets captured by the
+# substitution -- exactly as real bash behaves.
+run("echo $(whoami > /tmp/cmdsubst_redirect_test.txt)")
+r = run("cat /tmp/cmdsubst_redirect_test.txt")
+assert r.content == "root\n", r.content
+print("✓ a redirect inside $(...) writes the real file and isn't captured by the substitution")
+
+# A REAL top-level pipe/semicolon/redirect (no substitution involved at
+# all) must be completely unaffected by any of this masking machinery.
+r = run("cat /etc/passwd | head -1")
+assert r.content == "root:x:0:0:root:/root:/bin/bash\n", r.content
+r = run("whoami; id")
+assert r.content == "root\nuid=0(root) gid=0(root) groups=0(root)", r.content
+print("✓ real top-level pipes/semicolons (no $(...) involved) are unaffected")
 
 drop_state(SID)
 print("All command-substitution tests passed.")

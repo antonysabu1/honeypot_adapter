@@ -1768,7 +1768,12 @@ def decide_response(
         fs = state.fs
         if shell_state is None:
             shell_state = state.shell
-    if has_shell_syntax(action):
+    # Check shell-syntax-ness against a $(...)-masked view: a `|`/`;`/
+    # redirection that's actually inside a command substitution must not
+    # make a single command look like a pipeline/sequence at this top
+    # level (see _mask_cmdsubst).
+    _masked_action, _ = _mask_cmdsubst(action)
+    if has_shell_syntax(_masked_action):
         plan, cwd = decide_line(protocol, session_id, action, parameters, fs,
                                 username=username, shell_state=shell_state)
     else:
@@ -1987,20 +1992,12 @@ def _find_cmdsubst(s: str):
     backticks don't nest (matching real bash, which requires escaping to
     nest them) -- the first matching backtick closes it.
 
-    Known limitation: this only runs *inside* _decide_command, after the
-    outer line has already been split on `;`/`|`/`&&`/`||`/redirection by
-    has_shell_syntax/_tokenize/parse_segment -- none of which know a
-    `|` or `;` might actually be *inside* a `$(...)` span rather than a
-    real operator of the outer line. `echo $(cat f | head -1)` therefore
-    gets mis-split before substitution ever sees the whole thing (the
-    inner pipe is treated as the outer line's own pipe). The result is
-    always safe -- no real execution, no crash -- just visibly wrong
-    output for an inner command that itself uses shell syntax. Properly
-    fixing this means masking `$(...)`/backtick spans with placeholders
-    before the outer split and unmasking per-segment afterward, threaded
-    through decide_line/_run_segment/_run_pipeline/_decide_command; a
-    deliberately deferred, separate piece of work (see
-    test_command_substitution.py's documented-limitation cases).
+    Used both to actually evaluate a substitution (_expand_cmdsubst_str,
+    once the outer line's real splitting is already done) and, via
+    _mask_cmdsubst, to find spans to hide from that same splitting in
+    the first place -- `echo $(cat f | head -1)`'s inner `|` must not be
+    mistaken for the outer line's own pipe by has_shell_syntax/_tokenize/
+    parse_segment, which run on the masked text and never see it.
     """
     paren = s.find("$(")
     tick = s.find("`")
@@ -2022,6 +2019,42 @@ def _find_cmdsubst(s: str):
     if end_tick == -1:
         return None
     return tick, end_tick + 1, s[tick + 1:end_tick]
+
+
+_SUBST_PLACEHOLDER_RE = re.compile("\x01(\\d+)\x02")
+
+
+def _mask_cmdsubst(line: str) -> tuple:
+    """Replace every top-level `$(...)`/backtick span in `line` with a
+    placeholder containing none of the characters the line-level
+    splitters (_tokenize, parse_segment, _split_operator) look for --
+    so a `|`/`;`/`&&`/redirection that's actually *inside* a `$(...)`
+    (`echo $(cat f | head -1)`) is never mistaken for one of the outer
+    line's own operators before substitution ever gets to run.
+
+    Returns `(masked_line, originals)`; `originals[i]` is the real text
+    placeholder `i` stands for. Restore with `_unmask_cmdsubst`.
+    """
+    originals: list = []
+    out = []
+    i = 0
+    while i < len(line):
+        found = _find_cmdsubst(line[i:])
+        if found is None:
+            out.append(line[i:])
+            break
+        start, end, _inner = found
+        out.append(line[i:i + start])
+        originals.append(line[i + start:i + end])
+        out.append(f"\x01{len(originals) - 1}\x02")
+        i += end
+    return "".join(out), originals
+
+
+def _unmask_cmdsubst(s: str, originals: list) -> str:
+    if not originals or "\x01" not in s:
+        return s
+    return _SUBST_PLACEHOLDER_RE.sub(lambda m: originals[int(m.group(1))], s)
 
 
 def _expand_cmdsubst_str(
@@ -2161,9 +2194,18 @@ def _run_pipeline(
     session_id: str,
     username: str,
     shell_state: "VirtualShellState | None" = None,
+    _subst_depth: int = 0,
+    _originals: list | None = None,
 ) -> tuple[ResponsePlan, str]:
-    """Run one pipeline stage by stage, feeding stdout into the next stage."""
-    first = stages[0]
+    """Run one pipeline stage by stage, feeding stdout into the next stage.
+
+    Each stage may still carry $(...)/backtick placeholders (see
+    _mask_cmdsubst) -- unmasked back to real text right here, the leaf
+    point where a stage becomes an actual command/filter string, not
+    before (parse_segment's own pipe splitting already ran on the masked
+    text upstream, which is the whole point).
+    """
+    first = _unmask_cmdsubst(stages[0], _originals)
     plan = _decide_command(
         protocol,
         session_id,
@@ -2172,6 +2214,7 @@ def _run_pipeline(
         fs,
         username,
         shell_state,
+        _subst_depth,
     )
     text, status = plan.content, plan.status
 
@@ -2181,9 +2224,10 @@ def _run_pipeline(
             # is what the attacker sees. Bash would also run the filter on
             # empty input, which would only add a misleading status.
             break
-        filtered = apply_filter(stage, text)
+        real_stage = _unmask_cmdsubst(stage, _originals)
+        filtered = apply_filter(real_stage, text)
         if filtered is None:
-            name = stage.split()[0] if stage.split() else stage
+            name = real_stage.split()[0] if real_stage.split() else real_stage
             # Unrecognised stages are refused, never guessed or forwarded.
             return ResponsePlan(
                 "command_not_found", f"bash: {name}: command not found\n", "127"
@@ -2245,9 +2289,21 @@ def _run_segment(
     username: str,
     ident=None,
     shell_state: "VirtualShellState | None" = None,
+    _subst_depth: int = 0,
+    _originals: list | None = None,
 ) -> tuple[ResponsePlan, str]:
-    """Run one `;`-separated segment: its pipeline, redirections and `cd`."""
+    """Run one `;`-separated segment: its pipeline, redirections and `cd`.
+
+    `segment` may still carry $(...)/backtick placeholders (see
+    _mask_cmdsubst); parse_segment's own pipe/redirect splitting runs on
+    that masked text first, and each piece is only unmasked back to real
+    text at its own leaf point (a redirect target, a `cd` target, or a
+    stage handed to _run_pipeline) -- never before, or the substitution's
+    own syntax would be re-exposed to this finer-grained splitting too.
+    """
     stages, red = parse_segment(segment)
+    red.stdout_target = _unmask_cmdsubst(red.stdout_target, _originals) if red.stdout_target else red.stdout_target
+    red.stderr_target = _unmask_cmdsubst(red.stderr_target, _originals) if red.stderr_target else red.stderr_target
     if not stages:
         # A line that is only redirections (`> /tmp/f`) still creates the file
         # and exits 0, the way bash does. Reads are never written to.
@@ -2267,13 +2323,14 @@ def _run_segment(
 
     # `cd` is shell state, not a stage: it is never piped or redirected.
     if len(stages) == 1 and (stages[0] == "cd" or stages[0].startswith("cd ")):
-        result = resolve_cd(stages[0][2:].strip(), cwd, fs, ident)
+        target = _unmask_cmdsubst(stages[0][2:].strip(), _originals)
+        result = resolve_cd(target, cwd, fs, ident)
         if result.ok:
             return ResponsePlan("command_output", "", "0"), result.cwd
         return ResponsePlan("cd_failed", result.error, "1"), cwd
 
     plan, new_cwd = _run_pipeline(stages, cwd, fs, protocol, session_id, username,
-                                  shell_state)
+                                  shell_state, _subst_depth, _originals)
     return _apply_redirections(plan, red, cwd, fs, ident), new_cwd
 
 def _move_cwd(shell_state: VirtualShellState, old_cwd: str, new_cwd: str) -> None:
@@ -2306,13 +2363,21 @@ def decide_line(
     recursion cap; external callers never pass it.
     """
     cwd = parameters.get("cwd", shell_state.cwd if shell_state is not None else "/")
-    if not has_shell_syntax(action):
+    # Mask $(...)/backtick spans before any `;`/`|`/redirection splitting,
+    # so one actually inside a substitution (`$(cat f | head -1)`) can't
+    # be mistaken for this line's own pipe/sequencing. `_run_segment` and
+    # `_run_pipeline` keep working with the masked text all the way down
+    # to the point a piece of it becomes an actual command string, a
+    # redirect target, or a `cd` target -- only there is it unmasked back
+    # to the real text (see _unmask_cmdsubst).
+    _masked_action, _originals = _mask_cmdsubst(action)
+    if not has_shell_syntax(_masked_action):
         # One plain command: unchanged single-command behaviour.
         plan = _decide_command(protocol, session_id, action.strip(), parameters,
                                fs, username, shell_state, _subst_depth)
         return plan, shell_state.cwd if shell_state is not None else cwd
 
-    tokens = _tokenize(action)
+    tokens = _tokenize(_masked_action)
     ident = identity_for(fs, username)
     ran: list[ResponsePlan] = []
     status = "0"
@@ -2325,7 +2390,8 @@ def decide_line(
             continue
 
         plan, new_cwd = _run_segment(segment, cwd, fs, protocol, session_id,
-                                     username, ident, shell_state)
+                                     username, ident, shell_state, _subst_depth,
+                                     _originals)
         if shell_state is not None and new_cwd != cwd:
             _move_cwd(shell_state, cwd, new_cwd)
         cwd = new_cwd
