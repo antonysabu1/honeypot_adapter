@@ -1,4 +1,5 @@
 import os
+import re
 
 from dataclasses import dataclass
 
@@ -775,6 +776,52 @@ def _cmd_mount(ctx: _Ctx) -> ResponsePlan | None:
         return ResponsePlan('command_output', 'sysfs on /sys type sysfs (rw,nosuid,nodev,noexec,relatime)\nproc on /proc type proc (rw,nosuid,nodev,noexec,relatime)\nudev on /dev type devtmpfs (rw,nosuid,relatime,size=587484k,nr_inodes=146871,mode=755)\ndevpts on /dev/pts type devpts (rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=666)\ntmpfs on /run type tmpfs (rw,nosuid,nodev,noexec,relatime,size=121760k,mode=755)\n/dev/sda1 on / type ext4 (rw,relatime)\nsecurityfs on /sys/kernel/security type securityfs (rw,nosuid,nodev,noexec,relatime)\ntmpfs on /dev/shm type tmpfs (rw,nosuid,nodev)\ntmpfs on /run/lock type tmpfs (rw,nosuid,nodev,noexec,relatime,size=5120k)\ncgroup2 on /sys/fs/cgroup type cgroup2 (rw,nosuid,nodev,noexec,relatime,nsdelegate)\ntmpfs on /run/user/0 type tmpfs (rw,nosuid,nodev,relatime,size=121760k,mode=700,uid=0,gid=0)\n', '0')
     return None
 
+_SYMBOLIC_CLAUSE_RE = re.compile(r'^([ugoa]*)((?:[+\-=][rwxXst]*)+)$')
+_SYMBOLIC_OP_RE = re.compile(r'[+\-=][rwxXst]*')
+
+
+def _apply_symbolic_mode(mode: int, mode_str: str) -> int | None:
+    """Apply a chmod symbolic mode spec (`+x`, `u+s`, `go-w,u+rwx`, ...) to
+    `mode`. Returns the new mode, or None if `mode_str` isn't valid
+    symbolic syntax -- the caller then treats it as octal, same as real
+    chmod accepting either form.
+    """
+    for clause in mode_str.split(','):
+        m = _SYMBOLIC_CLAUSE_RE.match(clause)
+        if not m:
+            return None
+        who = m.group(1) or 'ugo'  # bare +x/-x/=x applies to everyone
+        if 'a' in who:
+            who = 'ugo'
+        for op_m in _SYMBOLIC_OP_RE.finditer(m.group(2)):
+            op, perms = op_m.group(0)[0], op_m.group(0)[1:]
+            bits = 0
+            if 'r' in perms:
+                bits |= sum(b for c, b in (('u', 0o400), ('g', 0o040), ('o', 0o004)) if c in who)
+            if 'w' in perms:
+                bits |= sum(b for c, b in (('u', 0o200), ('g', 0o020), ('o', 0o002)) if c in who)
+            if 'x' in perms or 'X' in perms:
+                bits |= sum(b for c, b in (('u', 0o100), ('g', 0o010), ('o', 0o001)) if c in who)
+            if 's' in perms:
+                bits |= sum(b for c, b in (('u', 0o4000), ('g', 0o2000)) if c in who)
+            if 't' in perms:
+                bits |= 0o1000
+            if op == '+':
+                mode |= bits
+            elif op == '-':
+                mode &= ~bits
+            else:  # '='
+                clear = 0
+                if 'u' in who:
+                    clear |= 0o4700
+                if 'g' in who:
+                    clear |= 0o2070
+                if 'o' in who:
+                    clear |= 0o007
+                mode = (mode & ~clear) | bits
+    return mode
+
+
 def _cmd_chmod(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'chmod':
         if len(ctx.args) < 2:
@@ -782,10 +829,11 @@ def _cmd_chmod(ctx: _Ctx) -> ResponsePlan | None:
         mode_str = ctx.args[0]
         targets = [a for a in ctx.args[1:] if not a.startswith('-')]
         try:
-            mode = int(mode_str, 8)
+            numeric_mode = int(mode_str, 8)
+            symbolic = False
         except ValueError:
-            return ResponsePlan('command_not_found',
-                                f"chmod: invalid mode: '{mode_str}'\n", '1')
+            numeric_mode = None
+            symbolic = True
         for arg in targets:
             p = _resolve_path(arg, ctx.cwd)
             if not ctx.fs.exists(p):
@@ -793,7 +841,16 @@ def _cmd_chmod(ctx: _Ctx) -> ResponsePlan | None:
                                     f"chmod: cannot access '{arg}': No such file or directory\n", '1')
             if not can_chmod(ctx.fs, p, ctx.identity):
                 return _denied(f"chmod: changing permissions of '{arg}': Operation not permitted\n")
-            ctx.fs.chmod(p, mode)
+            if symbolic:
+                node = ctx.fs._resolve(p)
+                current = getattr(node, 'mode', 0o644) if node is not None else 0o644
+                new_mode = _apply_symbolic_mode(current, mode_str)
+                if new_mode is None:
+                    return ResponsePlan('command_not_found',
+                                        f"chmod: invalid mode: '{mode_str}'\n", '1')
+            else:
+                new_mode = numeric_mode
+            ctx.fs.chmod(p, new_mode)
         return ResponsePlan('command_output', '', '0')
     return None
 

@@ -840,18 +840,28 @@ class FakeFilesystem:
 # ── formatting helpers ──────────────────────────────────────────────────────
 
 
+def _exec_char(mode: int, x_bit: int, special_bit: int, lower: str, upper: str) -> str:
+    """The execute-position character, folding in setuid/setgid/sticky --
+    lowercase when the underlying x bit is also set, uppercase when it
+    isn't, the same convention real `ls -la` uses (`rws`, `rwS`, ...)."""
+    if mode & special_bit:
+        return lower if mode & x_bit else upper
+    return "x" if mode & x_bit else "-"
+
+
 def _fmt_mode(mode: int, is_dir: bool) -> str:
-    """``-rwxr-xr-x`` style string from an octal int."""
+    """``-rwxr-xr-x`` style string from an octal int, including the
+    setuid/setgid/sticky bits (`s`/`S` on owner/group, `t`/`T` on other)."""
     bits = [
         "r" if mode & 0o400 else "-",
         "w" if mode & 0o200 else "-",
-        "x" if mode & 0o100 else "-",
+        _exec_char(mode, 0o100, 0o4000, "s", "S"),
         "r" if mode & 0o040 else "-",
         "w" if mode & 0o020 else "-",
-        "x" if mode & 0o010 else "-",
+        _exec_char(mode, 0o010, 0o2000, "s", "S"),
         "r" if mode & 0o004 else "-",
         "w" if mode & 0o002 else "-",
-        "x" if mode & 0o001 else "-",
+        _exec_char(mode, 0o001, 0o1000, "t", "T"),
     ]
     kind = "d" if is_dir else "-" if not (mode & 0o170000 == 0o120000) else "l"
     return kind + "".join(bits)
