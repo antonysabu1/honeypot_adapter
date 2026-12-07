@@ -45,6 +45,10 @@ class ResponsePlan:
     # The session's working directory once the command has run. Transports
     # render their prompt from it instead of tracking shell state themselves.
     cwd: str | None = None
+    # Sandboxed download intel (see shared/payload_capture.py), when this
+    # plan answered a wget/curl that fetched a payload. Recorded by the
+    # transport instead of being shown to the attacker.
+    capture: dict | None = None
 
 def _fake_date() -> str:
     """GNU `date`-style output (UTC, like a server misconfigured for realism)."""
@@ -1046,12 +1050,126 @@ def _cmd_pip(ctx: _Ctx) -> ResponsePlan | None:
     # Default fallback - show pip-style output
     return ResponsePlan('command_output', 'Package    Version\n----------- -------\npip        24.0\nsetuptools 69.0.3\n', '0')
 
+def _wget_argv(base: str, args: list) -> tuple[str | None, str | None]:
+    """Pull the URL and an explicit output filename out of wget/curl argv."""
+    url = None
+    target = None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if base == 'wget' and a in ('-O', '--output-document') and i + 1 < len(args):
+            target = args[i + 1]
+            i += 2
+            continue
+        if base == 'curl' and a == '-o' and i + 1 < len(args):
+            target = args[i + 1]
+            i += 2
+            continue
+        if base == 'curl' and a == '-O':
+            target = ''  # save under the URL's own basename
+            i += 1
+            continue
+        if a.startswith('-'):
+            i += 1
+            continue
+        if url is None:
+            url = a
+        i += 1
+    return url, target
+
+
 def _cmd_wget(ctx: _Ctx) -> ResponsePlan | None:
-    # wget/curl/nc/ncat/nmap are deliberately still command_not_found: passive
-    # stubs for external-network tools (no outbound traffic) come in Step 2.
-    if ctx.base == 'wget' or ctx.base == 'curl' or ctx.base == 'nc' or (ctx.base == 'ncat') or (ctx.base == 'nmap'):
+    # nc/ncat/nmap stay out of scope here: they're not file-transfer tools.
+    if ctx.base in ('nc', 'ncat', 'nmap'):
         return ResponsePlan('command_not_found', f'bash: {ctx.base}: command not found\n', '127')
-    return None
+    if ctx.base not in ('wget', 'curl'):
+        return None
+
+    import urllib.parse
+    from shared.payload_capture import capture_enabled, fetch_payload
+
+    url, target_name = _wget_argv(ctx.base, ctx.args)
+
+    if not url:
+        usage = (f"wget: missing URL\n" if ctx.base == 'wget'
+                  else "curl: try 'curl --help' for more information\n")
+        return ResponsePlan('command_output', usage, '1')
+
+    if not url.lower().startswith(('http://', 'https://')):
+        return ResponsePlan(
+            'command_output',
+            f"{ctx.base}: Unsupported scheme in URL '{url}'\n", '1',
+        )
+
+    if not target_name:
+        tail = urllib.parse.urlsplit(url).path.rstrip('/').rsplit('/', 1)[-1]
+        target_name = tail or ('index.html' if ctx.base == 'wget' else None)
+
+    now = _now().strftime("%Y-%m-%d %H:%M:%S")
+    host = urllib.parse.urlsplit(url).hostname or url
+
+    # The honeypot's own payload-capture gate (config: capture.enabled,
+    # off by default). Keeps the plausible transcript either way; only
+    # actually reaches the network when the operator has opted in.
+    if not capture_enabled():
+        if ctx.base == 'wget':
+            text = (f"--{now}--  {url}\n"
+                    f"Resolving {host}... failed: Temporary failure in name resolution.\n"
+                    f"wget: unable to resolve host address '{host}'\n")
+        else:
+            text = f"curl: (6) Could not resolve host: {host}\n"
+        return ResponsePlan('command_output', text, '4' if ctx.base == 'wget' else '6')
+
+    result = fetch_payload(url)
+
+    if not result.ok:
+        if ctx.base == 'wget':
+            text = (f"--{now}--  {url}\n"
+                    f"Resolving {host}... failed.\n"
+                    f"wget: unable to fetch '{url}'\n")
+        else:
+            text = f"curl: (7) Failed to connect to {host}\n"
+        return ResponsePlan(
+            'command_output', text, '4' if ctx.base == 'wget' else '7',
+            capture={"url": url, "ok": False, "error": result.error},
+        )
+
+    fs = ctx.fs
+    if target_name:
+        target_path = _resolve_path(target_name, ctx.cwd)
+        max_fs_bytes = get("limits.max_output_size", 65536)
+        try:
+            with open(result.saved_path, "rb") as fh:
+                decoded = fh.read(max_fs_bytes).decode("utf-8")
+            fs.write(target_path, decoded)
+        except (UnicodeDecodeError, OSError):
+            fs.write(target_path, f"[binary payload, sha256={result.sha256}]")
+        _own(fs, target_path, ctx.identity)
+
+    capture_meta = {
+        "url": url, "ok": True, "sha256": result.sha256, "size": result.size,
+        "content_type": result.content_type, "saved_path": result.saved_path,
+    }
+
+    if ctx.base == 'wget':
+        name = target_name or 'index.html'
+        text = (
+            f"--{now}--  {url}\n"
+            f"Resolving {host}... done.\n"
+            f"Connecting to {host}|...|:{443 if url.startswith('https') else 80}... connected.\n"
+            f"HTTP request sent, awaiting response... {result.status_code} OK\n"
+            f"Length: {result.size} [{result.content_type}]\n"
+            f"Saving to: '{name}'\n\n"
+            f"{name}  100%[===================>]  {result.size}  --.-KB/s    in 0s\n\n"
+            f"{now} (1.00 MB/s) - '{name}' saved [{result.size}/{result.size}]\n"
+        )
+    else:
+        text = (
+            "  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current\n"
+            "                                 Dload  Upload   Total   Spent    Left  Speed\n"
+            f"100 {result.size:>6}  100 {result.size:>6}    0     0  {result.size:>6}      0 --:--:-- --:--:-- --:--:-- {result.size:>6}\n"
+        )
+    return ResponsePlan('command_output', text, '0', capture=capture_meta)
 
 def _cmd_history(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'history':
@@ -1700,7 +1818,7 @@ def _run_pipeline(
             ), cwd
         text, status = filtered
 
-    return ResponsePlan(plan.response_type, text, status), cwd
+    return ResponsePlan(plan.response_type, text, status, capture=plan.capture), cwd
 
 
 def _apply_redirections(
@@ -1743,6 +1861,7 @@ def _apply_redirections(
         visible,
         plan.status,
         redirect=redirects,
+        capture=plan.capture,
     )
 
 def _run_segment(

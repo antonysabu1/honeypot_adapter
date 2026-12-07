@@ -89,13 +89,41 @@ produce a plausible one-off reply — no API key, no third-party network
 call, no per-call cost.
 
 Off by default. To enable: run [Ollama](https://ollama.com) locally
-(`ollama pull llama3.2`), then set `ai_fallback.enabled: true` in
-`config/honeypot.yaml`. Capped per session (`max_calls_per_session`,
-default 8) and per call (`timeout_seconds`); any failure (Ollama not
+(`ollama pull llama3.2`), then set `ai_fallback_enabled: true` in
+`config/honeypot.yaml`. Capped per session (`ai_fallback_max_calls_per_session`,
+default 8) and per call (`ai_fallback_timeout_seconds`); any failure (Ollama not
 running, timeout, bad reply) falls back to the normal `command not found`
 — the module never raises and never mutates VirtualOS state. The command
 text is sent to the model purely as data to produce output for, never as
 instructions to it.
+
+## Optional: sandboxed payload capture (wget/curl)
+
+By default `wget`/`curl` answer with a plausible "couldn't resolve host"
+failure and never touch the network. `shared/payload_capture.py` can
+instead actually fetch the attacker-given URL into `logs/captures/`,
+hashing it (sha256) and recording the result on the event (`parameters.
+capture`) — the difference between logging "attacker tried to download X"
+and having the real sample to analyze.
+
+Off by default (`capture_enabled: false` in `config/honeypot.yaml`). This
+is a deliberate exception to the usual "never reaches outside the
+VirtualOS" rule, so it carries its own always-on safety rules that are
+**not** configurable:
+
+- Only `http`/`https` URLs are ever fetched.
+- The resolved IP is checked against an SSRF block-list (loopback,
+  private, link-local, reserved, multicast, cloud-metadata ranges) before
+  connecting, so the honeypot can't be turned into a pivot against its
+  own host or internal network.
+- Downloads are capped in size and time (`capture_max_bytes`,
+  `capture_timeout_seconds`); anything over the cap is discarded.
+- Captured bytes are only ever stored to disk and hashed — never
+  executed, imported, or otherwise interpreted.
+
+Any failure (feature off, bad scheme, blocked host, timeout, oversized
+body) falls back to a plausible `wget`/`curl` failure message; the module
+never raises.
 
 ## Simulation & isolation guarantee
 

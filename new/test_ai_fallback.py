@@ -19,18 +19,17 @@ print("✓ disabled by default -> plain command_not_found")
 # With the feature flagged on but no Ollama server reachable at the
 # configured URL, the module must fail closed (return None) rather than
 # raise or hang.
-config._namespace["ai_fallback"] = {
-    "enabled": True,
-    "max_calls_per_session": 8,
-    "ollama_url": "http://127.0.0.1:1/api/generate",  # nothing listens here
-    "timeout_seconds": 1,
-}
+config._namespace["ai_fallback_enabled"] = True
+config._namespace["ai_fallback_max_calls_per_session"] = 8
+config._namespace["ai_fallback_ollama_url"] = "http://127.0.0.1:1/api/generate"  # nothing listens here
+config._namespace["ai_fallback_timeout_seconds"] = 1
 out = generate_fallback_output("uuid-ai-2", "weirdcmd", "/root", "root")
 assert out is None
 print("✓ enabled but Ollama unreachable -> None, never raises")
 
 # The per-session cap is enforced without ever attempting the call.
-config._namespace["ai_fallback"] = {"enabled": True, "max_calls_per_session": 0}
+config._namespace["ai_fallback_enabled"] = True
+config._namespace["ai_fallback_max_calls_per_session"] = 0
 out = generate_fallback_output("uuid-ai-3", "weirdcmd", "/root", "root")
 assert out is None
 print("✓ per-session cap of 0 blocks before any call")

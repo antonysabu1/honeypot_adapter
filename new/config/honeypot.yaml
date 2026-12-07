@@ -8,11 +8,26 @@ mime_type: text/plain
 # LLM fallback for commands no static shared/response_engine.py handler
 # recognises (see shared/ai_fallback.py). Off by default. When on, it calls
 # a locally-running Ollama server -- no API key, no third-party network
-# call, no per-call cost -- up to max_calls_per_session per session.
-ai_fallback:
-  enabled: false
-  ollama_url: http://localhost:11434/api/generate
-  model: llama3.2
-  max_lines: 20
-  timeout_seconds: 3
-  max_calls_per_session: 8
+# call, no per-call cost -- up to ai_fallback_max_calls_per_session per
+# session.
+#
+# Flat, prefixed keys (not a nested block): shared/config.py's get() falls
+# back to matching a dotted key's last segment against ANY top-level flat
+# key (e.g. ssh.yaml's own top-level `enabled: true`), so a nested
+# `ai_fallback: {enabled: ...}` block here would silently read back as
+# whatever other section's `enabled` happened to merge in last.
+ai_fallback_enabled: false
+ai_fallback_ollama_url: http://localhost:11434/api/generate
+ai_fallback_model: llama3.2
+ai_fallback_max_lines: 20
+ai_fallback_timeout_seconds: 3
+ai_fallback_max_calls_per_session: 8
+
+# Sandboxed payload capture for wget/curl (see shared/payload_capture.py).
+# Off by default: a real attacker-chosen URL only gets actually fetched
+# when an operator opts in. Scheme allow-list and the SSRF host block-list
+# are not configurable here -- they always apply once capture runs. Flat,
+# prefixed keys for the same reason as ai_fallback_* above.
+capture_enabled: false
+capture_max_bytes: 10485760
+capture_timeout_seconds: 5

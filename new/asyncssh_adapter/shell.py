@@ -120,7 +120,7 @@ class AsyncSSHShell(asyncssh.SSHServerSession):
         self._write(("\r\n" + content + "\r\n" + self.prompt).encode())
 
         # A redirected write target is intel: record it, never print it.
-        params = command_parameters(cmd, response.redirect)
+        params = command_parameters(cmd, response.redirect, response.capture)
         log_event(build_event(
             self.session_id, self.source_ip, "ssh", cmd,
             params, response.status, response.response_type,
@@ -169,7 +169,7 @@ class AsyncSSHShell(asyncssh.SSHServerSession):
             self._write(response.content.rstrip("\n").encode() + b"\n")
 
         # A redirected write target is intel: record it, never print it.
-        params = command_parameters(cmd, response.redirect if response else None)
+        params = command_parameters(cmd, response.redirect if response else None, response.capture if response else None)
         log_event(build_event(
             self.session_id, self.source_ip, "ssh", cmd,
             params, response.status if response else "0",

@@ -235,7 +235,7 @@ class TelnetSession:
             self.transport.write(("\r\n" + content + "\r\n" + self.prompt).encode())
 
             # A redirected write target is intel: record it, never print it.
-            params = command_parameters(line, response.redirect)
+            params = command_parameters(line, response.redirect, response.capture)
             self._log(line, response.status, response.response_type, mitre, params)
 
     def _raw_metadata(self) -> dict:

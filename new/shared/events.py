@@ -80,13 +80,15 @@ def _argv(command: str) -> list[str]:
         return command.split()
 
 
-def command_parameters(command: str, redirect: str | None = None) -> dict:
+def command_parameters(command: str, redirect: str | None = None, capture: dict | None = None) -> dict:
     """Structured ``parameters`` for an attacker command event.
 
     ``command`` is the line as typed; ``name`` / ``args`` are its (first)
     command and arguments. A line of several commands (`;`, `&&`, `||`, `|`)
     also lists each one, in order, under ``segments``. A redirected write
-    target is intel and is recorded under ``redirect``.
+    target is intel and is recorded under ``redirect``. A wget/curl that ran
+    through ``shared.payload_capture`` carries its result (url, sha256,
+    size, saved_path, or the failure reason) under ``capture``.
     """
     # Imported here: the engine's tokenizer is quote-aware, and the engine
     # does not depend on this module, so there is no cycle at call time.
@@ -109,6 +111,8 @@ def command_parameters(command: str, redirect: str | None = None) -> dict:
         params["segments"] = commands
     if redirect:
         params["redirect"] = redirect
+    if capture:
+        params["capture"] = capture
     return params
 
 

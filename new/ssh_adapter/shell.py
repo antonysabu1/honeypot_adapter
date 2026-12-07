@@ -87,7 +87,7 @@ class FakeSSHShell:
         self.channel.send(("\r\n" + content + "\r\n" + self.prompt).encode())
 
         # A redirected write target is intel: record it, never print it.
-        params = command_parameters(cmd, response.redirect)
+        params = command_parameters(cmd, response.redirect, response.capture)
         self._log(cmd, response.status, response.response_type, mitre, params)
 
     def _decide(self, cmd: str):
@@ -121,7 +121,7 @@ class FakeSSHShell:
             if response.content:
                 # A command's output always ends in a newline.
                 self.channel.sendall(response.content.rstrip("\n").encode() + b"\n")
-            params = command_parameters(cmd, response.redirect)
+            params = command_parameters(cmd, response.redirect, response.capture)
             self._log(cmd, response.status, response.response_type, mitre, params)
             try:
                 exit_code = int(response.status)
