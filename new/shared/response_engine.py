@@ -94,6 +94,43 @@ def _denied(message: str, status: str = "1") -> ResponsePlan:
     """
     return ResponsePlan("command_not_found", message, status)
 
+def _ls_one(ctx: _Ctx, path: str, show_all: bool, long_fmt: bool) -> ResponsePlan:
+    """`ls` for exactly one resolved path -- the original, single-operand
+    behavior, unchanged. Multi-operand `ls` (_cmd_ls) builds on this same
+    logic per-operand instead of duplicating it."""
+    if not ctx.fs.exists(path):
+        return ResponsePlan('command_not_found',
+                            f"ls: cannot access '{path}': No such file or directory\n", '2')
+    # Access is decided by shared.permissions (root bypasses); listing a
+    # directory additionally needs R on the directory itself.
+    if not traverse(ctx.fs, path, ctx.identity):
+        return ResponsePlan('command_not_found',
+                            f"ls: cannot access '{path}': Permission denied\n", '2')
+    if not ctx.fs.is_file(path) and not can_list_dir(ctx.fs, path, ctx.identity):
+        return ResponsePlan('command_not_found',
+                            f"ls: cannot open directory '{path}': Permission denied\n", '2')
+    if ctx.fs.is_file(path):
+        if long_fmt:
+            return ResponsePlan('directory_listing', ctx.fs.ls_long_single(path) + '\n', '0')
+        return ResponsePlan('directory_listing', path + '\n', '0')
+    if long_fmt:
+        entries = ctx.fs.ls(path) or []
+        if not show_all:
+            entries = [e for e in entries if not e.startswith('.')]
+        if not entries:
+            return ResponsePlan('directory_listing', '', '0')
+        lines = [f"total {len(entries)}"]
+        for name in entries:
+            child_path = path.rstrip('/') + '/' + name
+            lines.append(ctx.fs.ls_long_single(child_path))
+        return ResponsePlan('directory_listing', '\n'.join(lines) + '\n', '0')
+    contents = ctx.fs.ls(path) or []
+    if not show_all:
+        contents = [c for c in contents if not c.startswith('.')]
+    content_str = '\n'.join(contents) if contents else ''
+    return ResponsePlan('directory_listing', content_str, '0')
+
+
 def _cmd_ls(ctx: _Ctx) -> ResponsePlan | None:
     # exact base, so lscpu/lsblk/lsof fall through to their own handlers
     if ctx.base == 'ls':
@@ -101,38 +138,36 @@ def _cmd_ls(ctx: _Ctx) -> ResponsePlan | None:
         flags = ''.join(a[1:] for a in ctx.args if a.startswith('-') and len(a) > 1)
         show_all = 'a' in flags
         long_fmt = 'l' in flags
-        path = _resolve_path(path_args[0], ctx.cwd) if path_args else ctx.cwd
-        if not ctx.fs.exists(path):
-            return ResponsePlan('command_not_found',
-                                f"ls: cannot access '{path}': No such file or directory\n", '2')
-        # Access is decided by shared.permissions (root bypasses); listing a
-        # directory additionally needs R on the directory itself.
-        if not traverse(ctx.fs, path, ctx.identity):
-            return ResponsePlan('command_not_found',
-                                f"ls: cannot access '{path}': Permission denied\n", '2')
-        if not ctx.fs.is_file(path) and not can_list_dir(ctx.fs, path, ctx.identity):
-            return ResponsePlan('command_not_found',
-                                f"ls: cannot open directory '{path}': Permission denied\n", '2')
-        if ctx.fs.is_file(path):
-            if long_fmt:
-                return ResponsePlan('directory_listing', ctx.fs.ls_long_single(path) + '\n', '0')
-            return ResponsePlan('directory_listing', path + '\n', '0')
-        if long_fmt:
-            entries = ctx.fs.ls(path) or []
-            if not show_all:
-                entries = [e for e in entries if not e.startswith('.')]
-            if not entries:
-                return ResponsePlan('directory_listing', '', '0')
-            lines = [f"total {len(entries)}"]
-            for name in entries:
-                child_path = path.rstrip('/') + '/' + name
-                lines.append(ctx.fs.ls_long_single(child_path))
-            return ResponsePlan('directory_listing', '\n'.join(lines) + '\n', '0')
-        contents = ctx.fs.ls(path) or []
-        if not show_all:
-            contents = [c for c in contents if not c.startswith('.')]
-        content_str = '\n'.join(contents) if contents else ''
-        return ResponsePlan('directory_listing', content_str, '0')
+
+        if len(path_args) <= 1:
+            path = _resolve_path(path_args[0], ctx.cwd) if path_args else ctx.cwd
+            return _ls_one(ctx, path, show_all, long_fmt)
+
+        # Multiple operands (common once glob expansion can turn `ls
+        # /bin/b*` into several real matches): real bash lists plain
+        # files together first, then each directory under its own
+        # "name:" header, and keeps going past an individual missing or
+        # unreadable operand instead of aborting the whole command.
+        file_lines: list[str] = []
+        dir_blocks: list[str] = []
+        any_error = False
+        for original in path_args:
+            path = _resolve_path(original, ctx.cwd)
+            plan = _ls_one(ctx, path, show_all, long_fmt)
+            if plan.response_type == 'command_not_found':
+                file_lines.append(plan.content.rstrip('\n'))
+                any_error = True
+                continue
+            if ctx.fs.is_file(path):
+                file_lines.append(plan.content.rstrip('\n'))
+                continue
+            body = plan.content.rstrip('\n')
+            dir_blocks.append(f"{original}:" + ("\n" + body if body else ""))
+
+        blocks = ([("\n".join(file_lines))] if file_lines else []) + dir_blocks
+        content = "\n\n".join(blocks)
+        return ResponsePlan('directory_listing', content + '\n' if content else '',
+                            '2' if any_error else '0')
     return None
 
 def _cmd_cat(ctx: _Ctx) -> ResponsePlan | None:
