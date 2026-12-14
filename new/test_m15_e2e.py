@@ -1,6 +1,6 @@
 """M15: Full End-to-End Integration Tests
 
-Tests complete workflows across all three protocol transports (Paramiko SSH, Telnet)
+Tests complete workflows across all three protocol transports (SSH, Telnet)
 with stateful multi-command sequences, cross-component state propagation, package manager
 integration, and security verification.
 
@@ -14,7 +14,6 @@ import sys
 import time
 from pathlib import Path
 
-import paramiko
 
 # Add project root to path
 PROJECT_ROOT = Path(__file__).resolve().parent

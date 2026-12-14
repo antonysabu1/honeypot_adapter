@@ -11,8 +11,8 @@ SAFETY: No subprocess / os.system / eval / pty.spawn anywhere. Every command
 is answered by the simulated response engine; nothing is ever executed.
 
 The behaviour (banner, prompt, line handling, event schema, cd handling,
-error strings) intentionally mirrors ssh_adapter/shell.py so the two SSH
-transports are interchangeable.
+error strings) matches the Telnet shell's, so both transports present the
+same machine.
 """
 
 import asyncssh
@@ -99,7 +99,7 @@ class AsyncSSHShell(asyncssh.SSHServerSession):
 
     # ------------------------------------------------------------------
     # ------------------------------------------------------------------
-    # Command handling (shared with ssh_adapter/shell.py via shared.shell)
+    # Command handling (shared with the Telnet shell via shared.shell)
     # ------------------------------------------------------------------
     def handle_command(self, cmd: str) -> None:
         mitre = mitre_analyze(cmd)
@@ -162,23 +162,29 @@ class AsyncSSHShell(asyncssh.SSHServerSession):
         response = self._decide(cmd)
 
         if response.response_type == "session_end":
-            response = None  # `exit` as an exec: no output, exit 0
+            # `exit` as an exec: no output, exit 0, logged as the session end.
+            log_event(build_event(
+                self.session_id, self.source_ip, "ssh", cmd,
+                command_parameters(cmd), "0", "session_end", mitre=mitre,
+                raw_metadata=self._raw_metadata(),
+            ))
+            self._exit_session(0)
+            return
 
-        if response is not None and response.content:
+        if response.content:
             # A command's output always ends in a newline.
             self._write(response.content.rstrip("\n").encode() + b"\n")
 
         # A redirected write target is intel: record it, never print it.
-        params = command_parameters(cmd, response.redirect if response else None, response.capture if response else None)
+        params = command_parameters(cmd, response.redirect, response.capture)
         log_event(build_event(
             self.session_id, self.source_ip, "ssh", cmd,
-            params, response.status if response else "0",
-            response.response_type if response else "command_output",
+            params, response.status, response.response_type,
             mitre=mitre, raw_metadata=self._raw_metadata(),
         ))
 
         try:
-            exit_code = int(response.status) if response else 0
+            exit_code = int(response.status)
         except (TypeError, ValueError):
             exit_code = 0
         self._exit_session(exit_code)

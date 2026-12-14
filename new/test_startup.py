@@ -40,8 +40,8 @@ APP_MODULES = (
     "shared.session",
     "shared.storage",
     "shared.packages",
-    "ssh_adapter.server",
-    "ssh_adapter.shell",
+    "asyncssh_adapter.server",
+    "asyncssh_adapter.shell",
     "telnet_adapter.server",
     "telnet_adapter.session",
     "ai_adapter.interface",
@@ -58,7 +58,6 @@ COMMAND_PATH = (
     "shared/shell_syntax.py",
     "shared/response_engine.py",
     "shared/packages.py",
-    "ssh_adapter/shell.py",
     "telnet_adapter/session.py",
     "asyncssh_adapter/shell.py",
 )
@@ -115,12 +114,6 @@ def main() -> bool:
             print(f"  PASS: import {module}")
         except Exception as exc:  # noqa: BLE001 - report the exact blocker
             ok &= check(f"import {module}", False, f"{type(exc).__name__}: {exc}")
-
-    try:
-        importlib.import_module("asyncssh_adapter.server")
-        print("  PASS: import asyncssh_adapter.server (asyncssh installed)")
-    except ImportError as exc:
-        print(f"  SKIP: asyncssh_adapter.server (optional dependency: {exc})")
 
     # 2) The telemetry contract must stay eleven top-level fields.
     from shared.events import CONTRACT_KEYS

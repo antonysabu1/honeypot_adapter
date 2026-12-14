@@ -1,11 +1,9 @@
-"""AsyncSSH-based SSH server (experimental transport).
-
-Replaces the Paramiko transport (ssh_adapter/server.py) while producing the
-same telemetry events and leaving the honeypot core untouched.
+"""AsyncSSH-based SSH server: the honeypot's only SSH transport.
 
     SSH  ->  AsyncSSH  ->  AsyncSSHShell  ->  Response Engine
 
-Select with:  HONEYPOT_SSH_ADAPTER=asyncssh python main.py
+It runs on the same asyncio loop as the Telnet listener (see main.py) and
+leaves the honeypot core untouched.
 """
 
 import asyncio
@@ -14,6 +12,7 @@ from pathlib import Path
 import asyncssh
 
 from asyncssh_adapter.shell import AsyncSSHShell
+from shared.config import get
 from shared.connection_manager import (
     can_create_session,
     register_session,
@@ -23,7 +22,12 @@ from shared.events import build_event
 from shared.logger import log_event
 from shared.session import create_session_id, tracker as session_tracker
 
-HOST_KEY_FILE = Path(__file__).resolve().parent / "host_key_asyncssh"
+_HERE = Path(__file__).resolve().parent
+HOST_KEY_FILE = _HERE / "host_key_asyncssh"      # ed25519
+HOST_KEY_RSA_FILE = _HERE / "host_key_rsa"       # rsa, like a stock Ubuntu sshd
+# The RSA host key the old Paramiko transport used. Reusing it keeps the
+# honeypot's fingerprint stable for anyone who already connected to it.
+LEGACY_RSA_KEY_FILE = _HERE.parent / "ssh_adapter" / "host_key"
 
 # Sessions one connection may have open at once: sshd's MaxSessions (default 10).
 MAX_SESSIONS = 10
@@ -38,26 +42,50 @@ def _text(value):
     return str(value)
 
 
-def _load_host_key():
-    """Load a persisted host key or generate one (mirrors Paramiko path)."""
-    if HOST_KEY_FILE.exists():
-        try:
-            return asyncssh.import_private_key(HOST_KEY_FILE.read_bytes())
-        except Exception:
-            pass
+def _load_or_create_key(path: Path, generate, seed: Path | None = None):
+    """Load a persisted host key, else import `seed`, else generate and save one."""
+    for candidate in (path, seed):
+        if candidate is not None and candidate.exists():
+            try:
+                key = asyncssh.import_private_key(candidate.read_bytes())
+            except Exception:
+                continue
+            if candidate is not path:
+                try:
+                    path.write_bytes(key.export_private_key())
+                except Exception:
+                    pass
+            return key
+    key = generate()
     try:
-        key = asyncssh.generate_private_key("ssh-ed25519")
-    except Exception:
-        key = asyncssh.generate_private_key("ssh-rsa", 2048)
-    try:
-        HOST_KEY_FILE.write_bytes(key.export_private_key())
+        path.write_bytes(key.export_private_key())
+        path.chmod(0o600)
     except Exception:
         pass
     return key
 
 
+def _load_host_keys() -> list:
+    """ed25519 plus RSA: what a stock Ubuntu sshd offers clients."""
+    return [
+        _load_or_create_key(
+            HOST_KEY_FILE, lambda: asyncssh.generate_private_key("ssh-ed25519")
+        ),
+        _load_or_create_key(
+            HOST_KEY_RSA_FILE,
+            lambda: asyncssh.generate_private_key("ssh-rsa", key_size=2048),
+            seed=LEGACY_RSA_KEY_FILE,
+        ),
+    ]
+
+
+def _max_lifetime() -> float:
+    """Honeypot safeguard: sshd has no cap, but a connection must not live forever."""
+    return float(get("limits.session_timeout", 3600))
+
+
 class HoneypotSSHServer(asyncssh.SSHServer):
-    """AsyncSSH server: permissive auth + fake shell mirroring Paramiko."""
+    """AsyncSSH server: permissive auth + fake shell."""
 
     def __init__(self):
         self._conn = None
@@ -68,6 +96,7 @@ class HoneypotSSHServer(asyncssh.SSHServer):
         self._rejected = False
         self._registered = False
         self._open_sessions = 0
+        self._lifetime_timer = None
 
     def _client_metadata(self) -> dict:
         metadata = {}
@@ -103,6 +132,9 @@ class HoneypotSSHServer(asyncssh.SSHServer):
         session_tracker.start_session(self._ip, "ssh", self._session_id)
         register_session("ssh", self._ip)
         self._registered = True
+        self._lifetime_timer = asyncio.get_running_loop().call_later(
+            _max_lifetime(), conn.close
+        )
 
         log_event(build_event(
             session_id=self._session_id,
@@ -116,6 +148,9 @@ class HoneypotSSHServer(asyncssh.SSHServer):
         ))
 
     def connection_lost(self, exc) -> None:
+        if self._lifetime_timer is not None:
+            self._lifetime_timer.cancel()
+            self._lifetime_timer = None
         if self._session_id is None or self._rejected:
             return
         log_event(build_event(
@@ -134,7 +169,7 @@ class HoneypotSSHServer(asyncssh.SSHServer):
         session_tracker.end_session(self._session_id)
 
     # ------------------------------------------------------------------
-    # Authentication (permissive — mirrors Paramiko adapter behavior)
+    # Authentication (permissive: every login is accepted and logged)
     # ------------------------------------------------------------------
     def begin_auth(self, username: str) -> bool:
         """Return True so authentication proceeds for every user.
@@ -212,12 +247,11 @@ class HoneypotSSHServer(asyncssh.SSHServer):
 
 async def create_server(host="0.0.0.0", port=2222, **kwargs):
     """Create (but do not run) the AsyncSSH SSH server listener."""
-    key = _load_host_key()
     server = await asyncssh.create_server(
         lambda: HoneypotSSHServer(),
         host,
         port,
-        server_host_keys=[key],
+        server_host_keys=_load_host_keys(),
         server_version=SERVER_VERSION,
         **kwargs,
     )
@@ -227,7 +261,7 @@ async def create_server(host="0.0.0.0", port=2222, **kwargs):
 async def start_server(host="0.0.0.0", port=2222):
     """Run the AsyncSSH SSH server forever (used by main.py)."""
     server = await create_server(host, port)
-    print(f"SSH honeypot (asyncssh) listening on port {server.get_port()}")
+    print(f"SSH honeypot listening on port {server.get_port()}")
     await server.wait_closed()
 
 

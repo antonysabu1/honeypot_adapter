@@ -1,6 +1,5 @@
-"""AsyncSSH-based SSH transport adapter (experimental).
+"""AsyncSSH SSH transport: the honeypot's SSH front end.
 
-Replaces the Paramiko transport while keeping the honeypot core
-(response_engine / FakeFilesystem / mitre / logger / session_tracker)
-unchanged. Selectable via HONEYPOT_SSH_ADAPTER=asyncssh in main.py.
+The honeypot core (response_engine / FakeFilesystem / mitre / logger /
+session_tracker) sits behind it and is shared with the Telnet transport.
 """

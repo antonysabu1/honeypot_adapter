@@ -1,81 +1,70 @@
+import asyncio
 import sys
-import paramiko
-import time
 
-def recv_until(chan, marker, timeout=5.0):
-    chan.settimeout(timeout)
-    buf = b""
-    while marker not in buf:
-        try:
-            chunk = chan.recv(4096)
-            if not chunk:
-                break
-            buf += chunk
-        except Exception:
-            break
-    return buf
+from ssh_probe import probe_shell
 
-def run_cmd(chan, cmd):
-    chan.send((cmd + "\r").encode())
-    time.sleep(0.3)
-    out = recv_until(chan, b"# ", timeout=3.0)
+
+async def run_cmd(sh, cmd):
+    out = await sh.run(cmd, timeout=3.0)
     return out.decode("utf-8", errors="ignore")
 
-def main():
+
+async def main():
     host = sys.argv[1]
     port = int(sys.argv[2])
     username = sys.argv[3] if len(sys.argv) > 3 else "root"
     password = sys.argv[4] if len(sys.argv) > 4 else "pass"
 
-    client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    client.connect(host, port=port, username=username, password=password,
-                    look_for_keys=False, allow_agent=False, timeout=10)
-    chan = client.invoke_shell()
-    recv_until(chan, b"# ", timeout=5.0)
+    async with probe_shell(host, port, username, password) as sh:
+        await sh.read_until(b"# ")
+        checks = await collect_checks(sh)
+    report(checks)
 
+
+async def collect_checks(sh):
     checks = []
 
-    out = run_cmd(chan, "whoami")
+    out = await run_cmd(sh, "whoami")
     user = out.split("\n")[0].strip()
     checks.append(("whoami", user, user in ["root", "alice", "bob"]))
 
-    out = run_cmd(chan, "wc -l /etc/passwd")
+    out = await run_cmd(sh, "wc -l /etc/passwd")
     try:
         count = int(out.split()[0])
     except Exception:
         count = 0
     checks.append(("passwd lines", str(count), count < 5))
 
-    out = run_cmd(chan, "ps aux | wc -l")
+    out = await run_cmd(sh, "ps aux | wc -l")
     try:
         count = int(out.split()[0])
     except Exception:
         count = 0
     checks.append(("process count", str(count), count < 5))
 
-    out = run_cmd(chan, "ifconfig")
+    out = await run_cmd(sh, "ifconfig")
     checks.append(("network", "127 only" if "127.0.0.1" in out and "eth" not in out else "has iface",
                    "127.0.0.1" in out and "eth" not in out))
 
-    out = run_cmd(chan, "history | wc -l")
+    out = await run_cmd(sh, "history | wc -l")
     try:
         count = int(out.split()[0])
     except Exception:
         count = 0
     checks.append(("bash history", str(count), count == 0))
 
-    run_cmd(chan, "touch /tmp/marker.txt")
-    out = run_cmd(chan, "find /tmp -name marker.txt | wc -l")
+    await run_cmd(sh, "touch /tmp/marker.txt")
+    out = await run_cmd(sh, "find /tmp -name marker.txt | wc -l")
     try:
         count = int(out.split()[0])
     except Exception:
         count = 0
     checks.append(("file persistence", "vanished" if count == 0 else "persists", count == 0))
 
-    chan.send(b"exit\r")
-    client.close()
+    return checks
 
+
+def report(checks):
     print("")
     print("CHECK RESULTS")
     print("-" * 60)
@@ -92,4 +81,5 @@ def main():
     else:
         print("VERDICT: Looks real")
 
-main()
+
+asyncio.run(main())

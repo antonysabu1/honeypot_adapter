@@ -4,16 +4,14 @@
 ## Requirements
 
 - Python 3.10+
-- `paramiko` + `PyYAML` — required (`requirements.txt`)
-- `asyncssh` — optional, only for the experimental AsyncSSH SSH transport (`requirements-asyncssh.txt`)
+- `asyncssh` + `PyYAML` — required (`requirements.txt`)
 
-A missing `asyncssh` does **not** disable the honeypot: the Paramiko and Telnet
-listeners still start.
+SSH and Telnet run on one asyncio loop; if one listener fails to bind, the
+other keeps serving.
 
 ## Install
 ```bash
-pip install -r requirements.txt           # required
-pip install -r requirements-asyncssh.txt  # optional AsyncSSH transport
+pip install -r requirements.txt
 ```
 
 ## Run
@@ -28,7 +26,6 @@ Settings live in `config/` (`ssh.yaml`, `telnet.yaml`, `honeypot.yaml`,
 
 | Setting | Source | Default |
 |---|---|---|
-| SSH adapter | `HONEYPOT_SSH_ADAPTER` env, else `ssh.adapter` | `paramiko` (`asyncssh` experimental) |
 | SSH port | `ssh.port` | `2222` |
 | Telnet port | `telnet.port` | `2323` |
 | Log / DB | `honeypot.log_dir` | `logs/honeypot.jsonl`, `logs/honeypot.db` |
@@ -66,17 +63,9 @@ python3 test_startup.py                 # imports + host-isolation guard
 python3 test_packages.py                # apt install/remove through the engine
 python3 test_filesystem.py              # core VirtualOS suites
 python3 test_response_engine.py
-python3 test_integration_ssh.py         # Paramiko transport (needs paramiko)
+python3 test_integration_asyncssh.py   # SSH transport (AsyncSSH)
 python3 test_integration_telnet.py      # Telnet transport
 PYTHONPATH=. python3 -m ai_adapter.tests.test_ai_boundary   # AI adapter boundary
-```
-
-For the optional AsyncSSH transport, use a virtualenv that has `asyncssh`:
-
-```bash
-python3 -m venv .venv
-.venv/bin/pip install -r requirements-asyncssh.txt
-.venv/bin/python test_integration_asyncssh.py
 ```
 
 ## Optional: LLM fallback for unmatched commands
@@ -167,9 +156,8 @@ only what is genuinely protocol-specific.
 | `shared/events.py` | The single telemetry event builder |
 | `shared/filesystem.py` | The fake filesystem (single owner of simulated file state), including the identity databases: `UserDatabase` → `VirtualUser` and `GroupDatabase` → `VirtualGroup`. `/etc/passwd` and `/etc/group` are *generated* from these (`refresh_etc()`), never kept beside them. Primary group membership lives in `VirtualUser.gid`; `VirtualGroup.members` holds supplementary members only, which is what keeps the two files consistent |
 | `shared/mitre.py`, `shared/logger.py`, `shared/session.py` | Detection tagging, JSONL logging, session tracker |
-| `ssh_adapter/` | Paramiko transport: TCP server + shell wired to the shared helpers |
 | `telnet_adapter/` | Telnet framing (IAC), login state machine, its own line handling |
-| `asyncssh_adapter/` | AsyncSSH transport: server + shell, selected with `HONEYPOT_SSH_ADAPTER=asyncssh` |
+| `asyncssh_adapter/` | SSH transport (AsyncSSH): server + shell wired to the shared helpers |
 
 Data flows one way: transport reads bytes → `LineEditor` → command line →
 `decide_response()` → `ResponsePlan` → transport renders it and emits one

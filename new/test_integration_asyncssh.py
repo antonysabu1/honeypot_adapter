@@ -1,9 +1,9 @@
 """Integration test: drive the AsyncSSH SSH transport with asyncssh client.
 
-Proves the AsyncSSH adapter is a drop-in replacement for the Paramiko
-transport: real SSH handshake, PTY request, interactive shell, per-command
-responses from the honeypot core, exec channel, exit codes, and event
-telemetry identical to the Paramiko adapter's schema.
+Proves the AsyncSSH adapter end to end: real SSH handshake, PTY request,
+interactive shell, per-command responses from the honeypot core, exec
+channel, exit codes, channels sharing one session, and the 11-key event
+telemetry schema.
 """
 
 import asyncio
@@ -99,8 +99,10 @@ async def run_asyncssh_tests():
         out = await read_until(proc.stdout, b"logout")
         assert b"logout" in out
 
-        conn.close()
+        # A clean finish reports exit status 0, as sshd does.
         await asyncio.wait_for(proc.wait_closed(), 5)
+        assert proc.exit_status == 0, f"exit reported status {proc.exit_status}"
+        conn.close()
         await asyncio.wait_for(conn.wait_closed(), 5)
 
         # --- 2) exec channel: ssh host "command" ---
@@ -125,8 +127,38 @@ async def run_asyncssh_tests():
         assert "command not found" in result3.stdout, f"exec unknown: {result3.stdout!r}"
         assert result3.exit_status == 127, f"exec status: {result3.exit_status}"
 
+        result4 = await conn2.run("cat /nonexistent")
+        assert "No such file or directory" in result4.stdout, result4.stdout
+        assert result4.stdout.endswith("\n"), result4.stdout
+        assert result4.exit_status == 1, f"exec status: {result4.exit_status}"
+
         conn2.close()
         await asyncio.wait_for(conn2.wait_closed(), 5)
+
+        # --- 2a) several channels on ONE connection share the session ---
+        mux = await asyncssh.connect(
+            "127.0.0.1", port=port, username="mux", password="mux",
+            known_hosts=None, client_keys=None,
+        )
+        assert (await mux.run("cd /etc")).exit_status == 0
+        assert (await mux.run("pwd")).stdout.strip() == "/etc"  # sees the earlier cd
+        await mux.run("export MUX_VAR=7")
+        assert (await mux.run("printenv MUX_VAR")).stdout.strip() == "7"
+        shell = await mux.create_process(term_type="xterm", encoding=None)
+        out = await read_until(shell.stdout, b"# ")
+        assert b"root@honeypot:/etc# " in out, f"new channel prompt: {out!r}"
+        shell.stdin.write(b"exit\r")
+        await read_until(shell.stdout, b"logout")
+        # A different connection is a different session.
+        other = await asyncssh.connect(
+            "127.0.0.1", port=port, username="other", password="other",
+            known_hosts=None, client_keys=None,
+        )
+        assert (await other.run("pwd")).stdout.strip() == "/root", "state leaked"
+        other.close()
+        mux.close()
+        await asyncio.wait_for(other.wait_closed(), 5)
+        await asyncio.wait_for(mux.wait_closed(), 5)
 
         # --- 2b) like sshd: sessions come and go on one connection, and the
         # 11th simultaneous one is refused ---
@@ -196,10 +228,10 @@ async def run_asyncssh_tests():
             f"event schema is not the 11-key contract: {sorted(events[0])}"
         )
         assert "pending" not in resp_types, "duplicate 'pending' event logged"
-        # conn1, conn2 and conn4 authenticate with a password; conn3 with a public key.
+        # conn1, conn2, mux, other and conn4 authenticate with a password; conn3 with a public key.
         # A client may offer its key more than once, so pubkey_attempt is not
         # pinned to an exact count - only that no "pending" duplicate appears.
-        assert actions.count("login_attempt") == 3, actions
+        assert actions.count("login_attempt") == 5, actions
         assert "pubkey_attempt" in actions, actions
 
         print("ALL ASYNCSSH INTEGRATION TESTS PASSED")

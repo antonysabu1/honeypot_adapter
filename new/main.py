@@ -1,5 +1,4 @@
 import asyncio
-import os
 import sys
 import threading
 from pathlib import Path
@@ -7,10 +6,6 @@ from pathlib import Path
 from shared.config import get
 
 import telnet_adapter.server as telnet_server
-
-SSH_ADAPTER = os.environ.get("HONEYPOT_SSH_ADAPTER", get("ssh.adapter", "paramiko")).strip().lower()
-
-VALID_SSH_ADAPTERS = ("paramiko", "asyncssh")
 
 _SSH_PORT = get("ssh.port", 2222)
 _TELNET_PORT = get("telnet.port", 2323)
@@ -43,33 +38,14 @@ async def _listen(name: str, start) -> bool:
     return True
 
 
-def run_paramiko_ssh():
-    """Start the Paramiko listener; a bind failure must not print a traceback."""
-    try:
-        import ssh_adapter.server as ssh_server
-        ssh_server.start_server(_SSH_PORT)
-    except Exception as exc:  # noqa: BLE001 - telnet must survive this thread dying
-        print(f"  SSH/paramiko listener failed: {exc!r}")
+async def run_listeners():
+    """Telnet and SSH share one asyncio loop; either may fail without the other."""
+    from asyncssh_adapter.server import start_server as start_ssh
 
-
-async def run_telnet_and_asyncssh():
-    """Telnet always runs; the experimental SSH transport is best-effort."""
-    tasks = [asyncio.create_task(
-        _listen("Telnet", lambda: telnet_server.start_server(port=_TELNET_PORT))
-    )]
-
-    try:
-        import asyncssh_adapter.server as asyncssh_server
-    except ImportError:
-        print("  SSH    -> disabled (asyncssh not installed)")
-        print("            install with: pip install -r requirements-asyncssh.txt")
-    else:
-        tasks.append(asyncio.create_task(
-            _listen("SSH/asyncssh",
-                    lambda: asyncssh_server.start_server(port=_SSH_PORT))
-        ))
-
-    started = await asyncio.gather(*tasks)
+    started = await asyncio.gather(
+        _listen("Telnet", lambda: telnet_server.start_server(port=_TELNET_PORT)),
+        _listen("SSH", lambda: start_ssh(port=_SSH_PORT)),
+    )
     if not any(started):
         print("  no listeners started - exiting")
         raise SystemExit(1)
@@ -78,14 +54,9 @@ async def run_telnet_and_asyncssh():
 if __name__ == "__main__":
     print("=" * 50)
     print("Starting honeypot")
+    print(f"  SSH    -> port {_SSH_PORT} (asyncssh)")
     print(f"  Telnet -> port {_TELNET_PORT}")
     print("  Logs   -> logs/honeypot.jsonl")
-
-    if SSH_ADAPTER not in VALID_SSH_ADAPTERS:
-        print(
-            f"  HONEYPOT_SSH_ADAPTER={SSH_ADAPTER!r} is not one of "
-            f"{VALID_SSH_ADAPTERS} - using the default (paramiko)"
-        )
 
     if _HTTP_APP_DIR.exists():
         print(f"  HTTP   -> port {_HTTP_PORT} (mock-CMS honeypot)")
@@ -94,21 +65,5 @@ if __name__ == "__main__":
     else:
         print(f"  HTTP   -> disabled (mock-CMS not found at {_HTTP_APP_DIR})")
 
-    if SSH_ADAPTER == "asyncssh":
-        print("=" * 50)
-        asyncio.run(run_telnet_and_asyncssh())
-    else:
-        print(f"  SSH    -> port {_SSH_PORT} (adapter: PARAMIKO)")
-        print("=" * 50)
-        ssh_thread = threading.Thread(target=run_paramiko_ssh, daemon=True)
-        ssh_thread.start()
-        telnet_ok = asyncio.run(
-            _listen("Telnet", lambda: telnet_server.start_server(port=_TELNET_PORT))
-        )
-        if not telnet_ok:
-            # Telnet's own bind failure must not take the SSH/HTTP listeners
-            # that already started down with it. SSH runs in a daemon
-            # thread, which otherwise dies the instant this function
-            # returns, so keep the process alive for as long as SSH is
-            # still serving instead of just falling through and exiting.
-            ssh_thread.join()
+    print("=" * 50)
+    asyncio.run(run_listeners())

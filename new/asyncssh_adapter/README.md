@@ -1,28 +1,23 @@
 # SSH Adapter
 
-Protocol: SSH-2 (`SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.1` banner).
+Protocol: SSH-2 (`SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.1` banner), served by
+[AsyncSSH](https://asyncssh.readthedocs.io/) on the same asyncio loop as the
+Telnet listener.
 Default port: `2222` (`ssh.port` in `config/ssh.yaml`).
 
 ## Run
 
 ```bash
-python -m ssh_adapter.server
-# or start SSH + Telnet together:
+python -m asyncssh_adapter.server
+# or start SSH + Telnet (+ HTTP) together:
 python main.py
-```
-
-The default transport is Paramiko. To use the AsyncSSH transport instead:
-
-```bash
-HONEYPOT_SSH_ADAPTER=asyncssh python main.py
 ```
 
 ## Test
 
 ```bash
 ssh -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@localhost
-python3 test_integration_ssh.py
-.venv/bin/python test_integration_asyncssh.py   # needs asyncssh installed
+python3 test_integration_asyncssh.py
 ```
 
 The adapter accepts any password/public key (fake authentication) and runs a
@@ -37,3 +32,8 @@ simultaneous sessions (`MaxSessions`; the 11th is "administratively
 prohibited"), and every session on it shares one directory and environment.
 As a honeypot safeguard a connection is closed after `limits.session_timeout`
 (1 hour by default).
+
+Host keys: an ed25519 key (`host_key_asyncssh`) and an RSA key (`host_key_rsa`)
+are generated on first start and then persisted, so the fingerprint is stable
+across restarts. If the old Paramiko RSA key (`ssh_adapter/host_key`) is still
+on disk it is imported as the RSA key, so existing fingerprints do not change.

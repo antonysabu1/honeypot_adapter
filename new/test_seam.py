@@ -19,7 +19,6 @@ from shared.session import tracker
 from shared.session_state import get_state
 
 TRANSPORTS = (
-    "ssh_adapter/shell.py",
     "asyncssh_adapter/shell.py",
     "telnet_adapter/session.py",
 )
