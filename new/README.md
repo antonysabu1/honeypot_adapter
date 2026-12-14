@@ -59,12 +59,12 @@ Run from `new/`. The suites are plain scripts — no test runner required; a
 non-zero exit means failure.
 
 ```bash
-python3 test_startup.py                 # imports + host-isolation guard
-python3 test_packages.py                # apt install/remove through the engine
-python3 test_filesystem.py              # core VirtualOS suites
-python3 test_response_engine.py
-python3 test_integration_asyncssh.py   # SSH transport (AsyncSSH)
-python3 test_integration_telnet.py      # Telnet transport
+python3 tests/test_startup.py                 # imports + host-isolation guard
+python3 tests/test_packages.py                 # apt install/remove through the engine
+python3 tests/test_filesystem.py               # core VirtualOS suites
+python3 tests/test_response_engine.py
+python3 tests/test_integration_asyncssh.py    # SSH transport (AsyncSSH)
+python3 tests/test_integration_telnet.py       # Telnet transport
 PYTHONPATH=. python3 -m ai_adapter.tests.test_ai_boundary   # AI adapter boundary
 ```
 
@@ -127,7 +127,7 @@ same handler that already emulates it as a bare command; anything else
 gets BusyBox's own "applet not found" wording. A bare `busybox` call
 prints a plausible version/usage banner instead of `command not found`,
 and `/bin/busybox` now exists in the fake filesystem so `which`/`ls`/`file`
-see it. See `test_busybox.py`.
+see it. See `tests/test_busybox.py`.
 
 ## Simulation & isolation guarantee
 
@@ -138,9 +138,9 @@ services. No `old/` reference code is invoked.
 
 Attacker input is never executed on the host: the attacker-facing command path
 imports no `subprocess`/`pty`/`socket` and calls no `os.system`/`eval`/`exec`
-(`test_startup.py` enforces this statically). Redirection (`>`, `>>`, `2>`, …)
+(`tests/test_startup.py` enforces this statically). Redirection (`>`, `>>`, `2>`, …)
 writes only to the simulated filesystem, and reading a host path does not
-disclose host content — both are asserted by `test_startup.py`.
+disclose host content — both are asserted by `tests/test_startup.py`.
 
 ## Structure
 
@@ -158,6 +158,8 @@ only what is genuinely protocol-specific.
 | `shared/mitre.py`, `shared/logger.py`, `shared/session.py` | Detection tagging, JSONL logging, session tracker |
 | `telnet_adapter/` | Telnet framing (IAC), login state machine, its own line handling |
 | `asyncssh_adapter/` | SSH transport (AsyncSSH): server + shell wired to the shared helpers |
+| `tests/` | All test suites (plain scripts) |
+| `tools/` | Dev helpers, not part of the running honeypot: `raw_probe.py` (send canned commands to a live honeypot), `detector_check.py` (honeypot-detection self-check), `technique_summary.py` (MITRE summary of the log), `build_markov.py` / `train_stage_classifier.py` (build the models in `models/`), `ssh_probe.py` (AsyncSSH client the others share) |
 
 Data flows one way: transport reads bytes → `LineEditor` → command line →
 `decide_response()` → `ResponsePlan` → transport renders it and emits one
