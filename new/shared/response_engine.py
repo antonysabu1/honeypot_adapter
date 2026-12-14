@@ -326,8 +326,45 @@ def _cmd_date(ctx: _Ctx) -> ResponsePlan | None:
         return ResponsePlan('command_output', _fake_date(), '0')
     return None
 
+_PS_TABLE = (
+    # user, pid, ppid, %cpu, %mem, vsz, rss, tty, stat, start, time, cmd
+    ("root", 1, 0, "0.0", "0.4", 168404, 13164, "?", "Ss", "Sep07", "0:03", "/sbin/init", "/sbin/init splash"),
+    ("root", 2, 0, "0.0", "0.0", 0, 0, "?", "S", "Sep07", "0:00", "[kthreadd]", "[kthreadd]"),
+    ("root", 354, 1, "0.0", "0.9", 52184, 36512, "?", "S<s", "Sep07", "0:01", "/lib/systemd/systemd-journald", "/lib/systemd/systemd-journald"),
+    ("root", 392, 1, "0.0", "0.2", 25268, 6012, "?", "Ss", "Sep07", "0:00", "/lib/systemd/systemd-udevd", "/lib/systemd/systemd-udevd"),
+    ("systemd+", 561, 1, "0.0", "0.3", 89364, 6204, "?", "Ssl", "Sep07", "0:00", "/lib/systemd/systemd-timesyncd", "/lib/systemd/systemd-timesyncd"),
+    ("root", 603, 1, "0.0", "0.1", 8540, 2764, "?", "Ss", "Sep07", "0:00", "/usr/sbin/cron", "/usr/sbin/cron -f -P"),
+    ("syslog", 612, 1, "0.0", "0.2", 222404, 5004, "?", "Ssl", "Sep07", "0:00", "/usr/sbin/rsyslogd", "/usr/sbin/rsyslogd -n -iNONE"),
+    ("root", 640, 1, "0.0", "0.3", 15432, 7368, "?", "Ss", "Sep07", "0:00", "/lib/systemd/systemd-logind", "/lib/systemd/systemd-logind"),
+    ("root", 782, 1, "0.0", "0.3", 15424, 6920, "?", "Ss", "Sep07", "0:00", "sshd:", "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups"),
+    ("root", 812, 782, "0.0", "0.4", 17036, 8512, "?", "Ss", "10:42", "0:00", "sshd:", "sshd: root@pts/0"),
+    ("root", 813, 812, "0.0", "0.1", 8276, 5124, "pts/0", "Ss", "10:42", "0:00", "-bash", "-bash"),
+)
+
+
+def _ps_table(args: list[str]) -> str | None:
+    """`ps aux` / `ps -ef` / `ps -e` as a real procps prints them, else None."""
+    flags = "".join(a.lstrip("-") for a in args if not a.startswith("--"))
+    if "aux" in flags or "au" in flags and "x" in flags:
+        lines = ["USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND"]
+        for u, pid, _ppid, cpu, mem, vsz, rss, tty, stat, start, t, _c, cmd in _PS_TABLE:
+            lines.append(f"{u:<8} {pid:>7} {cpu:>4} {mem:>4} {vsz:>6} {rss:>5} {tty:<8} {stat:<4} {start:>5} {t:>6} {cmd}")
+        lines.append(f"root     {_PS_TABLE[-1][1] + 1:>7}  0.0  0.1  10072  3352 pts/0    R+   10:44   0:00 ps {' '.join(args)}")
+        return "\n".join(lines)
+    if "e" in flags and "f" in flags:
+        lines = ["UID          PID    PPID  C STIME TTY          TIME CMD"]
+        for u, pid, ppid, _c, _m, _v, _r, tty, _s, start, t, _cmd, full in _PS_TABLE:
+            lines.append(f"{u:<8} {pid:>7} {ppid:>7}  0 {start:>5} {tty:<8} 00:00:{t.split(':')[1]} {full}")
+        lines.append(f"root     {_PS_TABLE[-1][1] + 1:>7} {_PS_TABLE[-1][1]:>7}  0 10:44 pts/0    00:00:00 ps {' '.join(args)}")
+        return "\n".join(lines)
+    return None
+
+
 def _cmd_ps(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'ps':
+        table = _ps_table(ctx.args or [])
+        if table is not None:
+            return ResponsePlan('command_output', table, '0')
         return ResponsePlan('command_output', 'PID TTY          TIME CMD\n    1 ?        00:00:01 systemd\n  782 ?        00:00:00 sshd\n  812 ?        00:00:00 sshd: root@pts/0\n  813 pts/0    00:00:00 bash', '0')
     return None
 

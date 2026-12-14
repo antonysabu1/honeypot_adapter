@@ -5,8 +5,19 @@ from ssh_probe import probe_shell
 
 
 async def run_cmd(sh, cmd):
-    out = await sh.run(cmd, timeout=3.0)
-    return out.decode("utf-8", errors="ignore")
+    """Run one command and return only its output.
+
+    The terminal echoes the typed line first and the next prompt follows the
+    output; without stripping both, the first token read is the echoed
+    command itself, not the command's answer.
+    """
+    raw = await sh.run(cmd, timeout=3.0)
+    lines = raw.decode("utf-8", errors="ignore").replace("\r", "").split("\n")
+    while lines and lines[0].strip() in ("", cmd):
+        lines.pop(0)
+    if lines and lines[-1].rstrip().endswith("# "[0]) and "@" in lines[-1]:
+        lines.pop()
+    return "\n".join(lines)
 
 
 async def main():

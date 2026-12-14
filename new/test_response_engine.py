@@ -72,6 +72,15 @@ assert "sshd" in r.content, r.content
 print("✓ ps works")
 
 
+# `ps aux` / `ps -ef` print the full procps table, not plain `ps`'s four rows.
+r = decide_response("ssh", "uuid-123", "ps aux", {"args": ["aux"]}, fs)
+assert r.content.startswith("USER         PID %CPU %MEM"), r.content
+assert "/usr/sbin/cron" in r.content and len(r.content.splitlines()) > 10, r.content
+r = decide_response("ssh", "uuid-123", "ps -ef", {"args": ["-ef"]}, fs)
+assert r.content.startswith("UID          PID    PPID  C STIME"), r.content
+print("✓ ps aux / ps -ef show the full process table")
+
+
 r = decide_response("ssh", "uuid-123", "history", {}, fs)
 assert "wget" in r.content, r.content
 print("✓ history works")
