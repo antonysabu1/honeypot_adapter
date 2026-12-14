@@ -231,7 +231,7 @@ class ProcessManager:
     def to_dict(self) -> dict:
         return {p.pid: {"ppid": p.ppid, "uid": p.uid, "username": p.username,
                         "cmdline": p.cmdline, "state": p.state,
-                        "tty": p.tty, "sessions": list(proc.sessions)}
+                        "tty": p.tty, "sessions": list(p.sessions)}
         for p in self._procs.values()}
 
 

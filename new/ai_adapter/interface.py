@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from shared.config import get
+from ai_adapter.models import AIRequest
 from shared.response_engine import decide_response, ResponsePlan
 from shared.storage import init_storage, close_storage, StorageEngine
 from shared.logger import log_event, REQUIRED_KEYS

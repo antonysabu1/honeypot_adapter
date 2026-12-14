@@ -18,7 +18,7 @@ SAMPLE_EVENT = {
     "action": "login_attempt",
     "parameters": {"username": "root", "password": "toor"},
     "raw_metadata": {"client_version": "SSH-2.0-OpenSSH_8.9", "auth_method": "password"},
-    "session_source": "paramiko",
+    "session_source": "protocol_native",
     "response_status": "accepted",
     "response_type": "fake_success",
 }

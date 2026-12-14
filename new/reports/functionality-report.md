@@ -1,3 +1,5 @@
+> Historical snapshot: written when SSH ran on Paramiko (`ssh_adapter/`). SSH now runs on AsyncSSH (`asyncssh_adapter/`); the findings below are not re-verified against it.
+
 # Honeypot Adapter — Basic Functionality Report
 
 **Date:** 2026-09-08

@@ -271,7 +271,7 @@ def _cmd_echo(ctx: _Ctx) -> ResponsePlan | None:
 
 def _login_username(ctx: _Ctx) -> str:
     """The identity presented at login (defaults to the persona's user)."""
-    return ctx.username or get_attr("persona.username", "root")
+    return ctx.username or get("persona.username", "root")
 
 
 def _group_names_for(fs: FakeFilesystem, uname: str, primary_gid: int) -> list[str]:

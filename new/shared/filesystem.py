@@ -125,7 +125,7 @@ def valid_name(name: object) -> bool:
 
 class UserDatabase:
     def __init__(self) -> None:
-        self._users: dict[str, _UserEntry] = {}
+        self._users: dict[str, VirtualUser] = {}
         self._parse(_PASSWD_HEADER)
 
     # ── parsing ──────────────────────────────────────────────────────────

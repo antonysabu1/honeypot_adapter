@@ -1,0 +1,10 @@
+# Optional pieces, not needed for the SSH/Telnet honeypot itself.
+# ML models and the analytics dashboard (shared/predictor.py, dashboard/app.py, tools/):
+numpy
+scikit-learn
+joblib
+Flask>=3.1
+# The mock-CMS HTTP listener that main.py starts when it is present:
+waitress
+requests
+pandas

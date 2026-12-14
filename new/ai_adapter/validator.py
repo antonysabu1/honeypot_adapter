@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple
 
-from .models import AICommand, AIResult, validate_ai_command, ALLOWLISTED_ACTIONS, BLOCKLISTED_ACTIONS, POLICY_SUMMARY
+from .models import AICommand, AIQuery, AIResult, _is_blocklisted, validate_ai_command, ALLOWLISTED_ACTIONS, BLOCKLISTED_ACTIONS, POLICY_SUMMARY
 from .policy import POLICY_SUMMARY as POLICY_SUMMARY_EXPLICIT
 
 
@@ -101,7 +101,7 @@ def validate_command_for_ai(ai_cmd: AICommand) -> ValidationResult:
     )
 
 
-def validate_query_for_ai(ai_query: "AIQueryInternal") -> ValidationResult:
+def validate_query_for_ai(ai_query: "AIQuery") -> ValidationResult:
     """Validate an AI query request.
 
     Currently a stub — only allowlisted query types are permitted.

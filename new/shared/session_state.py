@@ -26,7 +26,7 @@ class SessionState:
 
 
 _STATES: dict[str, SessionState] = {}
-# Paramiko serves each connection on its own thread.
+# Transports may call in from several threads (and tools/tests do), so guard shared state.
 _LOCK = threading.Lock()
 
 
