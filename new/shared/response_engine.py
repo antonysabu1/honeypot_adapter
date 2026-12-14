@@ -785,10 +785,187 @@ def _cmd_ifconfig(ctx: _Ctx) -> ResponsePlan | None:
         return ResponsePlan('command_output', 'eth0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500\n        inet 10.0.2.15  netmask 255.255.255.0  broadcast 10.0.2.255\n        ether 08:00:27:ab:cd:ef  txqueuelen 1000  (Ethernet)\n\nlo: flags=73<UP,LOOPBACK,RUNNING>  mtu 65536\n        inet 127.0.0.1  netmask 255.0.0.0', '0')
     return None
 
+# One description of the virtual network, shared by ifconfig/ip/route/arp so
+# the commands cannot contradict each other (eth0 = 10.0.2.15/24, like ss shows).
+_NET_IFACES = (
+    # name, index, flags, mtu, qdisc, state, link type, mac, brd mac
+    ("lo", 1, "LOOPBACK,UP,LOWER_UP", 65536, "noqueue", "UNKNOWN", "loopback",
+     "00:00:00:00:00:00", "00:00:00:00:00:00"),
+    ("eth0", 2, "BROADCAST,MULTICAST,UP,LOWER_UP", 1500, "fq_codel", "UP", "ether",
+     "08:00:27:ab:cd:ef", "ff:ff:ff:ff:ff:ff"),
+)
+_NET_ADDRS = {
+    "lo": (("inet", "127.0.0.1/8", None, "host", ""),
+           ("inet6", "::1/128", None, "host", "")),
+    "eth0": (("inet", "10.0.2.15/24", "10.0.2.255", "global", "dynamic"),
+             ("inet6", "fe80::a00:27ff:feab:cdef/64", None, "link", "")),
+}
+_NET_GATEWAY = "10.0.2.2"
+_NET_GATEWAY_MAC = "52:54:00:12:35:02"
+_NET_ROUTES = (
+    # destination, gateway, genmask, flags, metric, iface, ip-route text
+    ("0.0.0.0", _NET_GATEWAY, "0.0.0.0", "UG", 100, "eth0",
+     "default via 10.0.2.2 dev eth0 proto dhcp src 10.0.2.15 metric 100 "),
+    ("10.0.2.0", "0.0.0.0", "255.255.255.0", "U", 100, "eth0",
+     "10.0.2.0/24 dev eth0 proto kernel scope link src 10.0.2.15 metric 100 "),
+)
+
 def _cmd_arp(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'arp':
-        return ResponsePlan('command_output', 'Address                  HWtype  HWaddress           Flags Mask Iface\ngateway                 ether   52:54:00:12:34:56   C                     eth0\n10.10.10.1              ether   52:54:00:c0:ff:ee   C                     eth0\n10.10.10.50             ether   52:54:00:ff:ee:00   C                     eth0\n10.10.10.100            ether   52:54:00:ff:ee:01   C                     eth0\n10.10.10.150            ether   52:54:00:ff:ee:02   C                     eth0\n10.10.10.200            ether   52:54:00:ff:ee:03   C                     eth0\n', '0')
+        return ResponsePlan('command_output', 'Address                  HWtype  HWaddress           Flags Mask            Iface\n_gateway                 ether   ' + _NET_GATEWAY_MAC + '   C                     eth0\n', '0')
     return None
+
+
+def _ip_addr(args: list, brief: bool, want4: bool, want6: bool) -> ResponsePlan | None:
+    wanted = [a for a in args if a not in ('show', 'list', 'lst', 'dev')]
+    if wanted and wanted[0] in ('add', 'del', 'flush', 'change', 'replace'):
+        return None
+    names = [n[0] for n in _NET_IFACES]
+    if wanted:
+        if wanted[0] not in names:
+            return ResponsePlan('command_output', f'Device "{wanted[0]}" does not exist.', '1')
+        names = [wanted[0]]
+    out = []
+    for name, idx, flags, mtu, qdisc, state, ltype, mac, brd in _NET_IFACES:
+        if name not in names:
+            continue
+        addrs = [x for x in _NET_ADDRS[name]
+                 if (x[0] == 'inet' and want4) or (x[0] == 'inet6' and want6)]
+        if brief:
+            out.append(f"{name:<16} {state:<14} " + ' '.join(x[1] for x in addrs))
+            continue
+        out.append(f"{idx}: {name}: <{flags}> mtu {mtu} qdisc {qdisc} state {state} group default qlen 1000")
+        out.append(f"    link/{ltype} {mac} brd {brd}")
+        for fam, addr, brd_ip, scope, dyn in addrs:
+            line = f"    {fam} {addr}"
+            if brd_ip:
+                line += f" brd {brd_ip}"
+            line += f" scope {scope}"
+            if dyn:
+                line += f" {dyn} {name}"
+            elif name == 'lo' or fam == 'inet':
+                line += f" {name}" if fam == 'inet' else ""
+            out.append(line.rstrip() + (" " if fam == 'inet6' else ""))
+            if dyn:
+                out.append("       valid_lft 85432sec preferred_lft 85432sec")
+            else:
+                out.append("       valid_lft forever preferred_lft forever")
+    return ResponsePlan('command_output', '\n'.join(out), '0')
+
+
+def _ip_link(args: list, brief: bool) -> ResponsePlan | None:
+    wanted = [a for a in args if a not in ('show', 'list', 'lst', 'dev')]
+    if wanted and wanted[0] in ('set', 'add', 'del', 'delete'):
+        return None
+    names = [n[0] for n in _NET_IFACES]
+    if wanted:
+        if wanted[0] not in names:
+            return ResponsePlan('command_output', f'Device "{wanted[0]}" does not exist.', '1')
+        names = [wanted[0]]
+    out = []
+    for name, idx, flags, mtu, qdisc, state, ltype, mac, brd in _NET_IFACES:
+        if name not in names:
+            continue
+        if brief:
+            out.append(f"{name:<16} {state:<14} {mac} <{flags}> ")
+            continue
+        out.append(f"{idx}: {name}: <{flags}> mtu {mtu} qdisc {qdisc} state {state} mode DEFAULT group default qlen 1000")
+        out.append(f"    link/{ltype} {mac} brd {brd}")
+    return ResponsePlan('command_output', '\n'.join(out), '0')
+
+
+def _ip_route_get(target: str) -> ResponsePlan:
+    import ipaddress
+    try:
+        addr = ipaddress.IPv4Address(target)
+    except ValueError:
+        return ResponsePlan('command_output', f'Error: inet address is expected rather than "{target}".', '1')
+    if addr.is_loopback:
+        return ResponsePlan('command_output', f'local {addr} dev lo src 127.0.0.1 uid 0 \n    cache <local> ', '0')
+    if addr in ipaddress.IPv4Network('10.0.2.0/24'):
+        if str(addr) == '10.0.2.15':
+            return ResponsePlan('command_output', 'local 10.0.2.15 dev lo src 10.0.2.15 uid 0 \n    cache <local> ', '0')
+        return ResponsePlan('command_output', f'{addr} dev eth0 src 10.0.2.15 uid 0 \n    cache ', '0')
+    return ResponsePlan('command_output', f'{addr} via {_NET_GATEWAY} dev eth0 src 10.0.2.15 uid 0 \n    cache ', '0')
+
+
+_IP_USAGE = 'Usage: ip [ OPTIONS ] OBJECT { COMMAND | help }\n       ip [ -force ] -batch filename\nwhere  OBJECT := { address | addrlabel | fou | help | ila | ioam | l2tp | link |\n                   macsec | maddress | monitor | mptcp | mroute | mrule |\n                   neighbor | neighbour | netconf | netns | nexthop | ntable |\n                   ntbl | route | rule | sr | tap | tcpmetrics |\n                   token | tunnel | tuntap | vrf | xfrm }\n       OPTIONS := { -V[ersion] | -s[tatistics] | -d[etails] | -r[esolve] |\n                    -h[uman-readable] | -iec | -j[son] | -p[retty] |\n                    -f[amily] { inet | inet6 | mpls | bridge | link } |\n                    -4 | -6 | -B | -0 | -l[oops] { maximum-addr-flush-attempts } |\n                    -o[neline] | -rc[vbuf] [size] | -t[imestamp] | -ts[hort] | -n[etns] name |\n                    -N[umeric] | -a[ll] | -c[olor]}'
+
+
+def _cmd_ip(ctx: _Ctx) -> ResponsePlan | None:
+    """`ip` (iproute2): addr, link, route and neigh views of the virtual network.
+
+    Read-only views are answered from _NET_*. Commands that would change the
+    network (`ip addr add`, `ip link set ...`) succeed silently for root and
+    are refused for anyone else; nothing is actually changed.
+    """
+    if ctx.base != 'ip':
+        return None
+    args = list(ctx.args or [])
+    brief = False
+    want4 = want6 = True
+    while args and args[0].startswith('-'):
+        opt = args.pop(0).lstrip('-')
+        if opt in ('4', 'family=inet'):
+            want6 = False
+        elif opt in ('6', 'family=inet6'):
+            want4 = False
+        elif opt in ('br', 'brief'):
+            brief = True
+        elif opt in ('o', 'oneline', 's', 'stats', 'statistics', 'c', 'color', 'h', 'human', 'd', 'details'):
+            pass
+        else:
+            return ResponsePlan('command_output', f'Option "-{opt}" is unknown, try "ip -help".', '1')
+    if not args:
+        return ResponsePlan('command_output', _IP_USAGE, '255')
+    obj, rest = args[0], args[1:]
+
+    plan = None
+    if obj in ('a', 'addr', 'address'):
+        plan = _ip_addr(rest, brief, want4, want6)
+    elif obj in ('l', 'link'):
+        plan = _ip_link(rest, brief)
+    elif obj in ('r', 'route', 'ro'):
+        sub = rest[0] if rest else 'show'
+        if sub in ('show', 'list', 'lst', 'ls', 'l'):
+            plan = ResponsePlan('command_output', '\n'.join(r[6] for r in _NET_ROUTES), '0')
+        elif sub == 'get' and len(rest) > 1:
+            plan = _ip_route_get(rest[1])
+    elif obj in ('n', 'neigh', 'neighbor', 'neighbour'):
+        sub = rest[0] if rest else 'show'
+        if sub in ('show', 'list', 'lst', 'ls', 'l'):
+            plan = ResponsePlan('command_output', f'{_NET_GATEWAY} dev eth0 lladdr {_NET_GATEWAY_MAC} REACHABLE', '0')
+    elif obj == 'help':
+        return ResponsePlan('command_output', _IP_USAGE, '0')
+    else:
+        return ResponsePlan('command_output', f'Object "{obj}" is unknown, try "ip help".', '1')
+
+    if plan is not None:
+        return plan
+    # A change to the network: root is told nothing, anyone else is refused.
+    if ctx.identity is not None and not getattr(ctx.identity, 'is_root', True):
+        return ResponsePlan('command_output', 'RTNETLINK answers: Operation not permitted', '2')
+    return ResponsePlan('command_output', '', '0')
+
+
+def _cmd_route(ctx: _Ctx) -> ResponsePlan | None:
+    """`route` (net-tools): the kernel routing table, numeric with -n."""
+    if ctx.base != 'route':
+        return None
+    args = list(ctx.args or [])
+    if any(a in ('add', 'del', 'delete', 'flush', 'change') for a in args):
+        if ctx.identity is not None and not getattr(ctx.identity, 'is_root', True):
+            return ResponsePlan('command_output', 'SIOCADDRT: Operation not permitted', '1')
+        return ResponsePlan('command_output', '', '0')
+    numeric = any(a.startswith('-') and not a.startswith('--') and 'n' in a for a in args)
+    lines = ['Kernel IP routing table',
+             'Destination     Gateway         Genmask         Flags Metric Ref    Use Iface']
+    for dest, gw, mask, flags, metric, iface, _text in _NET_ROUTES:
+        if not numeric:
+            dest = 'default' if dest == '0.0.0.0' else dest
+            gw = '_gateway' if gw == _NET_GATEWAY else ('*' if gw == '0.0.0.0' else gw)
+        lines.append(f"{dest:<15} {gw:<15} {mask:<15} {flags:<5} {metric:<6} {0:<3} {0:>6} {iface}")
+    return ResponsePlan('command_output', '\n'.join(lines), '0')
 
 def _cmd_find(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'find':
@@ -1755,6 +1932,8 @@ _ROUTES: tuple = (
     _cmd_lsof,
     _cmd_ifconfig,
     _cmd_arp,
+    _cmd_ip,
+    _cmd_route,
     _cmd_find,
     _cmd_file,
     _cmd_stat,

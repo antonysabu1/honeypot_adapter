@@ -41,6 +41,7 @@ jobs:
             tests/test_m16_telemetry.py \
             tests/test_telemetry_contract.py \
             tests/test_packages.py \
+            tests/test_network_commands.py \
             tests/test_permissions.py \
             tests/test_integration_telnet.py \
             tests/test_integration_asyncssh.py ; do
