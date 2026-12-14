@@ -17,11 +17,15 @@ _HTTP_APP_DIR = Path(__file__).resolve().parent.parent / "Dynamic-HTTP-Honeypot"
 def run_http():
     """Start the HTTP honeypot (mock-CMS) using waitress in a daemon thread."""
     try:
+        import importlib.util
+        from waitress import serve
+        spec = importlib.util.spec_from_file_location("http_honeypot_app", _HTTP_APP_DIR / "app.py")
+        http_mod = importlib.util.module_from_spec(spec)
+        # Ensure mock-cms/ is on sys.path so app.py's own relative imports work
         if str(_HTTP_APP_DIR) not in sys.path:
             sys.path.insert(0, str(_HTTP_APP_DIR))
-        from waitress import serve
-        import app as http_app
-        serve(http_app.app, host="0.0.0.0", port=_HTTP_PORT, ident="Apache/2.4.29 (Ubuntu)")
+        spec.loader.exec_module(http_mod)
+        serve(http_mod.app, host="0.0.0.0", port=_HTTP_PORT, ident="Apache/2.4.29 (Ubuntu)")
     except Exception as exc:  # noqa: BLE001 - HTTP failure must not kill SSH/Telnet
         print(f"  HTTP listener failed: {exc!r}")
 
