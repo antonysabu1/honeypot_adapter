@@ -1,6 +1,7 @@
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from shared import hardware
 from shared.response_engine import decide_response
 from shared.filesystem import FakeFilesystem
 from shared.shell import parse_args
@@ -17,7 +18,7 @@ def run(cmd):
 r = run("ip a")
 assert r.status == "0", r
 assert "2: eth0:" in r.content and "inet 10.0.2.15/24 brd 10.0.2.255 scope global" in r.content, r.content
-assert "link/ether 08:00:27:ab:cd:ef" in r.content and "inet 127.0.0.1/8 scope host lo" in r.content
+assert f"link/ether {hardware.MAC}" in r.content and "inet 127.0.0.1/8 scope host lo" in r.content
 print("✓ ip a shows lo and eth0 with the same address ifconfig reports")
 
 for alias in ("ip addr", "ip address", "ip address show", "ip addr show eth0"):
@@ -33,7 +34,7 @@ assert r.content.splitlines()[1].split()[:3] == ["eth0", "UP", "10.0.2.15/24"], 
 print("✓ ip -br a is one line per interface")
 
 r = run("ip link")
-assert "link/ether 08:00:27:ab:cd:ef brd ff:ff:ff:ff:ff:ff" in r.content and "inet " not in r.content, r.content
+assert f"link/ether {hardware.MAC} brd ff:ff:ff:ff:ff:ff" in r.content and "inet " not in r.content, r.content
 print("✓ ip link lists links without addresses")
 
 r = run("ip r")

@@ -125,3 +125,93 @@ def test_mkdir_does_not_replace_an_existing_directory():
     state = get_state("si-12")
     assert state.fs.exists("/var/www/html/index.html")
     assert state.fs.stat("/root/.ssh").count("0700/drwx------")
+
+
+# ── hardware: every command must agree with every other ─────────────────────
+
+def test_cpu_story_is_consistent():
+    from shared import hardware
+
+    cpuinfo = out("hw-1", "cat /proc/cpuinfo")
+    assert cpuinfo.count("processor\t:") == hardware.VCPUS == int(out("hw-1", "nproc"))
+    lscpu = out("hw-1", "lscpu")
+    assert re.search(rf"^CPU\(s\): +{hardware.VCPUS}$", lscpu, re.M)
+    sockets = int(re.search(r"^Socket\(s\): +(\d+)$", lscpu, re.M).group(1))
+    cores = int(re.search(r"^Core\(s\) per socket: +(\d+)$", lscpu, re.M).group(1))
+    threads = int(re.search(r"^Thread\(s\) per core: +(\d+)$", lscpu, re.M).group(1))
+    assert sockets * cores * threads == hardware.VCPUS
+    # siblings/cpu cores per physical package match lscpu's topology
+    assert set(re.findall(r"^siblings\t: (\d+)$", cpuinfo, re.M)) == {str(cores * threads)}
+    assert set(re.findall(r"^cpu cores\t: (\d+)$", cpuinfo, re.M)) == {str(cores)}
+    assert len(set(re.findall(r"^physical id\t: (\d+)$", cpuinfo, re.M))) == sockets
+    assert hardware.CPU_MODEL in cpuinfo and hardware.CPU_MODEL in lscpu
+
+
+def test_disk_story_is_consistent():
+    lsblk = out("hw-2", "lsblk")
+    assert "sda" in lsblk and " 40G " in lsblk
+    df = out("hw-2", "df -h /")
+    assert "/dev/sda1" in df and df.split()[-2].endswith("%")
+    assert "/dev/sda1 on / type ext4" in out("hw-2", "mount")
+    assert "/dev/sda1 / ext4" in out("hw-2", "cat /proc/mounts")
+    mounts = {line.split()[-1] for line in out("hw-2", "df").splitlines()[1:]}
+    assert {"/", "/run", "/dev", "/dev/shm", "/boot/efi"} <= mounts
+    for point in mounts:
+        assert f" on {point} type " in out("hw-2", "mount")
+
+
+def test_memory_story_is_consistent():
+    from shared import hardware
+
+    free = out("hw-3", "free").splitlines()[1].split()
+    assert int(free[1]) == hardware.MEM_TOTAL_KB
+    assert out("hw-3", "head -1 /proc/meminfo").split()[1] == str(hardware.MEM_TOTAL_KB)
+    assert int(free[2]) + int(free[3]) + int(free[5]) <= int(free[1]) * 1.01
+    assert "Swap:" in out("hw-3", "free") and out("hw-3", "free").splitlines()[2].split()[1] == "0"
+    meminfo = out("hw-3", "cat /proc/meminfo")
+    assert "SwapTotal:" in meminfo and len(meminfo.splitlines()) > 40
+
+
+def test_network_identity_is_consistent():
+    from shared import hardware
+
+    assert hardware.MAC in out("hw-4", "ifconfig")
+    assert hardware.MAC in out("hw-4", "ip link")
+    assert not hardware.MAC.startswith("08:00:27")
+    assert hardware.link_local_ipv6() in out("hw-4", "ifconfig")
+
+
+def test_os_identity_agrees_everywhere():
+    for text in (out("hw-5", "lsb_release -a"), out("hw-5", "cat /etc/os-release"),
+                 out("hw-5", "cat /etc/lsb-release"), out("hw-5", "cat /etc/issue")):
+        assert persona.OS_VERSION.split()[0] in text
+    assert out("hw-5", "lsb_release -sc").strip() == "jammy"
+    assert persona.KERNEL_RELEASE in out("hw-5", "cat /proc/version")
+    assert persona.KERNEL_RELEASE in out("hw-5", "uname -r")
+    assert out("hw-5", "cat /proc/sys/kernel/hostname").strip() == out("hw-5", "hostname").strip()
+
+
+# ── sockets agree with processes and with the connecting client ────────────
+
+def test_listening_sockets_belong_to_processes_in_ps():
+    ps_pids = {line.split()[0] for line in out("so-1", "ps -e").splitlines()[1:]}
+    for pid in re.findall(r"pid=(\d+)", out("so-1", "ss -tlnp")):
+        assert pid in ps_pids, pid
+    for pid in re.findall(r"\s(\d+)/", out("so-1", "netstat -tlnp")):
+        assert pid in ps_pids, pid
+
+
+def test_established_connection_is_the_attackers_own():
+    state = get_state("so-2")
+    state.shell.login_ip, state.shell.login_port = "203.0.113.9", 40022
+    assert "203.0.113.9:40022" in out("so-2", "ss -tn")
+    assert "203.0.113.9:40022" in out("so-2", "netstat -tn")
+    assert "203.0.113.9" in out("so-2", "lsof -i") and "ESTABLISHED" in out("so-2", "lsof -i")
+    assert "192.168.1.100" not in out("so-2", "ss") + out("so-2", "netstat")
+
+
+def test_ssh_is_listening_on_22_and_apache_on_80():
+    listeners = out("so-3", "ss -tln")
+    assert ":22" in listeners and ":80" in listeners
+    assert ":631" not in listeners          # a CUPS port on a headless server was a tell
+    assert "tcp6       0      0 :::80" in out("so-3", "netstat -tln")

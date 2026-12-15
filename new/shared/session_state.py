@@ -164,6 +164,7 @@ def _new_state(username: str, session_id: str = "") -> SessionState:
             env=env,
             protocol=protocol,
             login_ip=login_ip,
+            login_port=_client_port(login_ip, login_time),
             login_time=login_time,
             user=username,
             uid=0,

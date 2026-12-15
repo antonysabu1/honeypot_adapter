@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from ipaddress import IPv4Address, IPv4Network
 from typing import Dict, FrozenSet, Optional, Set
 
-from shared import persona
+from shared import hardware, persona
 
 # ── Virtual interface ──────────────────────────────────────────────────────
 
@@ -149,7 +149,7 @@ def _boot_virtual_network() -> VirtualNetwork:
             mtu=1500,
             status="up",
             ipv4=IPv4Address("10.0.2.15"),  # same as ifconfig / ip addr
-            mac="08:00:27:ab:cd:ef",
+            mac=hardware.MAC,
             description="primary network interface",
         ),
     })

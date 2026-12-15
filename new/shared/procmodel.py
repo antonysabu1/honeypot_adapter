@@ -13,9 +13,9 @@ import posixpath
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from shared import persona
+from shared import hardware, persona
 
-_MEM_TOTAL_KB = 8166116
+_MEM_TOTAL_KB = hardware.MEM_TOTAL_KB
 _CLK_TCK = 100
 
 _PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -88,6 +88,8 @@ def system_processes() -> list[Proc]:
              "/usr/lib/systemd/systemd-journald", sys_slice + "systemd-journald.service", 3, 52184, 36512),
         _svc(394, 1, "root", 0, "systemd-udevd", ["/lib/systemd/systemd-udevd"], "Ss",
              "/usr/lib/systemd/systemd-udevd", sys_slice + "systemd-udevd.service", 1, 25268, 6012),
+        _svc(566, 1, "systemd-network", 101, "systemd-network", ["/lib/systemd/systemd-networkd"], "Ss",
+             "/usr/lib/systemd/systemd-networkd", sys_slice + "systemd-networkd.service", 1, 22700, 8024),
         _svc(567, 1, "systemd-resolve", 102, "systemd-resolve", ["/lib/systemd/systemd-resolved"], "Ss",
              "/usr/lib/systemd/systemd-resolved", sys_slice + "systemd-resolved.service", 2, 25664, 13368),
         _svc(568, 1, "systemd-timesync", 104, "systemd-timesyn", ["/lib/systemd/systemd-timesyncd"], "Ssl",
@@ -279,27 +281,12 @@ def seed_proc(fs, st) -> None:
         fs.write_file(f"/proc/{name}", producer(), mode=0o444)
         fs.set_producer(f"/proc/{name}", producer)
     fs.write_file("/proc/cmdline", f"BOOT_IMAGE=/boot/vmlinuz-{persona.KERNEL_RELEASE} root=LABEL=cloudimg-rootfs ro console=tty1 console=ttyS0\n", mode=0o444)
-    fs.write_file("/proc/mounts", (
-        "sysfs /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0\n"
-        "proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\n"
-        "udev /dev devtmpfs rw,nosuid,relatime,size=4015212k,nr_inodes=1003803,mode=755 0 0\n"
-        "devpts /dev/pts devpts rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=000 0 0\n"
-        "tmpfs /run tmpfs rw,nosuid,nodev,noexec,relatime,size=816612k,mode=755 0 0\n"
-        "/dev/sda1 / ext4 rw,relatime,discard,errors=remount-ro 0 0\n"
-        "securityfs /sys/kernel/security securityfs rw,nosuid,nodev,noexec,relatime 0 0\n"
-        "tmpfs /dev/shm tmpfs rw,nosuid,nodev 0 0\n"
-        "tmpfs /run/lock tmpfs rw,nosuid,nodev,noexec,relatime,size=5120k 0 0\n"
-        "cgroup2 /sys/fs/cgroup cgroup2 rw,nosuid,nodev,noexec,relatime,nsdelegate,memory_recursiveprot 0 0\n"
-        "/dev/sda15 /boot/efi vfat rw,relatime,fmask=0077,dmask=0077,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro 0 0\n"
-        "tmpfs /run/user/0 tmpfs rw,nosuid,nodev,relatime,size=816608k,nr_inodes=204152,mode=700 0 0\n"), mode=0o444)
+    fs.write_file("/proc/mounts", hardware.proc_mounts(), mode=0o444)
     fs.write_file("/proc/swaps", "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n", mode=0o444)
     fs.write_file("/proc/filesystems", "nodev\tsysfs\nnodev\ttmpfs\nnodev\tproc\nnodev\tdevpts\n\text4\n\tvfat\n", mode=0o444)
     fs.mkdir("/proc/net")
-    fs.write_file("/proc/net/dev", (
-        "Inter-|   Receive                                                |  Transmit\n"
-        " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
-        "    lo:  1049870    9818    0    0    0     0          0         0  1049870    9818    0    0    0     0       0          0\n"
-        "  eth0: 982611402 1127603    0    0    0     0          0         0 417280911  821914    0    0    0     0       0          0\n"), mode=0o444)
+    fs.write_file("/proc/net/dev", hardware.proc_net_dev(), mode=0o444)
+    fs.set_producer("/proc/net/dev", hardware.proc_net_dev)
     fs.mkdir("/proc/sys/kernel", parents=True)
     fs.write_file("/proc/sys/kernel/hostname", persona.hostname() + "\n", mode=0o644)
     fs.write_file("/proc/sys/kernel/ostype", "Linux\n", mode=0o444)

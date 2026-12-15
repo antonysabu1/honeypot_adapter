@@ -36,6 +36,11 @@ _PREVIOUS_BOOT = _BOOT - timedelta(days=23, hours=6, minutes=41, seconds=12)
 _INSTALL = _PREVIOUS_BOOT - timedelta(days=161, hours=1, minutes=52, seconds=33)
 
 
+def proc_version() -> str:
+    return (f"Linux version {KERNEL_RELEASE} (buildd@lcy02-amd64-099) (gcc (Ubuntu 11.4.0-1ubuntu1~22.04) "
+            f"11.4.0, GNU ld (GNU Binutils for Ubuntu) 2.38) {KERNEL_BUILD}\n")
+
+
 def hostname() -> str:
     return str(get("persona.hostname", "web01"))
 

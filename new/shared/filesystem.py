@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from shared import persona, seed_system
+from shared import hardware, persona, seed_system
 
 _BOOT = persona.install_time()
 _INO_BASE = 131072
@@ -549,9 +549,7 @@ class FakeFilesystem:
         log = d("log", var)
         f("auth.log", log, persona.auth_log_text())
         f("syslog", log, persona.syslog_text())
-        f("dmesg", log,
-          "Linux version 5.15.0-105-generic (buildd@lcy02-amd64-106) "
-          "(gcc (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0)\n")
+        f("dmesg", log, hardware.dmesg_text())
 
         # ── /home ──
         home = d("home", r)
@@ -605,53 +603,9 @@ class FakeFilesystem:
           mode=0o600, uid=0, gid=0)
 
         proc = d("proc", r)
-        f("version", proc,
-          "Linux version 5.15.0-105-generic (buildd@lcy02-amd64-106) "
-          "(gcc (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0, GNU ld "
-          "(GNU Binutils for Ubuntu) 2.38) "
-          "#115-Ubuntu SMP Mon Apr 15 09:52:04 UTC 2024\n")
-        f("cpuinfo", proc,
-          "processor\t: 0\n"
-          "vendor_id\t: GenuineIntel\n"
-          "cpu family\t: 6\n"
-          "model\t\t: 165\n"
-          "model name\t: Intel(R) Core(TM) i7-10875H CPU @ 2.30GHz\n"
-          "stepping\t: 2\n"
-          "cpu MHz\t\t: 2294.000\n"
-          "cache size\t: 12288 KB\n"
-          "physical id\t: 0\n"
-          "siblings\t: 1\n"
-          "core id\t\t: 0\n"
-          "cpu cores\t: 1\n"
-          "apicid\t\t: 0\n"
-          "fpu\t\t: yes\n"
-          "fpu_exception\t: yes\n"
-          "cpuid level\t: 22\n"
-          "wp\t\t: yes\n"
-          "flags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca "
-          "cmov pat pse36 clflush mmx fxsr sse sse2 ss syscall nx rdtscp lm "
-          "constant_tsc rep_good nopl cpuid pni ssse3 cx16 sse4_1 sse4_2 "
-          "popcnt aes xsave avx rdrand hypervisor lahf_lm\n"
-          "bogomips\t: 4588.00\n"
-          "clflush size\t: 64\n"
-          "address sizes\t: 39 bits physical, 48 bits virtual\n"
-          "power management:\n\n")
-        f("meminfo", proc,
-          "MemTotal:        8166116 kB\n"
-          "MemFree:          423536 kB\n"
-          "MemAvailable:    3421896 kB\n"
-          "Buffers:           68924 kB\n"
-          "Cached:           2877196 kB\n"
-          "SwapCached:            0 kB\n"
-          "Active:          3421204 kB\n"
-          "Inactive:        2719272 kB\n"
-          "SwapTotal:       2097148 kB\n"
-          "SwapFree:        2097148 kB\n"
-          "Dirty:               192 kB\n"
-          "Writeback:              0 kB\n"
-          "AnonPages:       2912440 kB\n"
-          "Mapped:           412880 kB\n"
-          "Shmem:              8192 kB\n")
+        f("version", proc, persona.proc_version())
+        f("cpuinfo", proc, hardware.cpuinfo_text())
+        f("meminfo", proc, hardware.meminfo_text()).producer = hardware.meminfo_text
 
     def symlink(self, target: str, path: str) -> bool:
         """Create ``path`` as a symlink to ``target`` (like ``ln -s target path``)."""
@@ -706,6 +660,7 @@ class FakeFilesystem:
         node.mtime, node.ctime, node.atime, node.btime = t.mtime, t.ctime, t.atime, t.btime
         for name, child in node.children.items():
             self._stamp_tree(child, f"{path}/{name}")
+
 
     # ── read-only queries ────────────────────────────────────────────────
 

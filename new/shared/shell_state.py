@@ -60,6 +60,7 @@ class VirtualShellState:
 
     # Who is logged in on this shell, for who/w/last and the auth log.
     login_ip: str = "10.0.2.2"
+    login_port: int = 51000
     login_time: datetime = field(default_factory=persona.now)
     tty: str = "pts/0"
 
@@ -127,6 +128,7 @@ class VirtualShellState:
             env=dict(self.env),
             umask=self.umask,
             login_ip=self.login_ip,
+            login_port=self.login_port,
             login_time=self.login_time,
             tty=self.tty,
             sshd_pid=self.sshd_pid,

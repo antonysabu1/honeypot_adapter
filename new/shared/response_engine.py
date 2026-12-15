@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from shared.filesystem import FakeFilesystem, UserDatabase, GroupDatabase, valid_name
-from shared import persona, procmodel
+from shared import hardware, persona, procmodel, sockets
 from shared.config import get
 from shared.connection_manager import _check_session_command_limit, _increment_session_command_count
 from shared.permissions import (
@@ -390,7 +390,47 @@ def _cmd_ps(ctx: _Ctx) -> ResponsePlan | None:
 
 def _cmd_df(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'df':
-        return ResponsePlan('command_output', 'Filesystem     1K-blocks    Used Available Use% Mounted on\nudev             8193052       0   8193052   0% /dev\n/dev/sda1      20511312 5123456  14287856  27% /\ntmpfs             164228     172    164056   1% /run', '0')
+        operands = [a for a in ctx.args if not a.startswith('-')]
+        path = None
+        if operands:
+            path = _resolve_path(operands[0], ctx.cwd)
+            if not ctx.fs.exists(path):
+                return ResponsePlan('command_output',
+                                    f"df: {operands[0]}: No such file or directory\n", '1')
+        return ResponsePlan('command_output', hardware.df_text(ctx.args, path), '0')
+    return None
+
+def _cmd_free(ctx: _Ctx) -> ResponsePlan | None:
+    if ctx.base == 'free':
+        return ResponsePlan('command_output', hardware.free_text(ctx.args), '0')
+    return None
+
+def _cmd_nproc(ctx: _Ctx) -> ResponsePlan | None:
+    if ctx.base == 'nproc':
+        if '--all' in ctx.args or not any(a.startswith('--ignore') for a in ctx.args):
+            return ResponsePlan('command_output', f"{hardware.VCPUS}\n", '0')
+        return ResponsePlan('command_output', f"{hardware.VCPUS - 1}\n", '0')
+    return None
+
+def _cmd_lsb_release(ctx: _Ctx) -> ResponsePlan | None:
+    if ctx.base != 'lsb_release':
+        return None
+    flags = ''.join(a[1:] for a in ctx.args if a.startswith('-') and not a.startswith('--'))
+    short = 's' in flags
+    fields = [('i', 'Distributor ID', 'Ubuntu'), ('d', 'Description', persona.OS_PRETTY),
+              ('r', 'Release', '22.04'), ('c', 'Codename', 'jammy')]
+    if 'a' in flags:
+        lines = ['No LSB modules are available.'] + [f"{label}:\t{value}" for _k, label, value in fields]
+        return ResponsePlan('command_output', "\n".join(lines) + "\n", '0')
+    chosen = [f for f in fields if f[0] in flags]
+    if not chosen:
+        return ResponsePlan('command_output', 'No LSB modules are available.\n', '0')
+    lines = [value if short else f"{label}:\t{value}" for _k, label, value in chosen]
+    return ResponsePlan('command_output', "\n".join(lines) + "\n", '0')
+
+def _cmd_dmesg(ctx: _Ctx) -> ResponsePlan | None:
+    if ctx.base == 'dmesg':
+        return ResponsePlan('command_output', hardware.dmesg_text(), '0')
     return None
 
 def _cmd_hostname(ctx: _Ctx) -> ResponsePlan | None:
@@ -824,32 +864,32 @@ def _cmd_du(ctx: _Ctx) -> ResponsePlan | None:
 
 def _cmd_lscpu(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'lscpu':
-        return ResponsePlan('command_output', 'Architecture:         x86_64\nCPU op-mode(s):       32-bit, 64-bit\nByte Order:           Little Endian\nCPU(s):               1\nThread(s) per core:   1\nCore(s) per socket:   1\nSocket(s):            1\nVendor ID:            GenuineIntel\nCPU family:           6\nModel:                140\nModel name:           Intel(R) Core(TM) i7-10875H CPU @ 2.30GHz\nStepping:             1\nCPU MHz:              2294.000\nBogoMIPS:             4647.00\nVirtualization:       VT-x\nL1d cache:            32K\nL1i cache:            32K\nL2 cache:             4096K\nL3 cache:             12288K\n', '0')
+        return ResponsePlan('command_output', hardware.lscpu_text(), '0')
     return None
 
 def _cmd_lsblk(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'lsblk':
-        return ResponsePlan('command_output', 'NAME   MAJ:MIN RM  SIZE RO TYPE MOUNTPOINT\nsda      8:0    0    64G  0 disk \nsda1     8:1    0    64G  0 part /\nsr0     11:0    1  1024M  0 rom  \n', '0')
+        return ResponsePlan('command_output', hardware.lsblk_text(), '0')
     return None
 
 def _cmd_ss(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'ss':
-        return ResponsePlan('command_output', 'Netid  State   Recv-Q  Send-Q  Local Address:Port   Peer Address:Port  Process\ntcp    LISTEN  0       128         0.0.0.0:22          0.0.0.0:*\ntcp    LISTEN  0       128            [::]:22             [::]:*\ntcp    ESTAB  0       0      10.0.2.15:22          192.168.1.100:51234\ntcp    LISTEN  0       128         127.0.0.1:631         0.0.0.0:*\n', '0')
+        return ResponsePlan('command_output', sockets.ss_text(ctx.shell_state, ctx.args), '0')
     return None
 
 def _cmd_netstat(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'netstat':
-        return ResponsePlan('command_output', 'Active Internet connections (only servers)\nProto Recv-Q Send-Q Local Address           Foreign Address         State\ntcp        0      0 0.0.0.0:22              0.0.0.0:*               LISTEN\ntcp        0      0 127.0.0.1:631           0.0.0.0:*               LISTEN\ntcp6       0      0 :::22                   :::*                    LISTEN\n', '0')
+        return ResponsePlan('command_output', sockets.netstat_text(ctx.shell_state, ctx.args), '0')
     return None
 
 def _cmd_lsof(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'lsof':
-        return ResponsePlan('command_output', 'COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\nsshd      782 root    3u  IPv4  19457      0t0  TCP *:22 (LISTEN)\nsshd      812 root    3u  IPv4  19712      0t0  TCP *:22 (LISTEN)\nsshd      813 root    3u  IPv4  19713      0t0  TCP 10.0.2.15:22->192.168.1.100:51234 (ESTABLISHED)\n', '0')
+        return ResponsePlan('command_output', sockets.lsof_text(ctx.shell_state, ctx.args), '0')
     return None
 
 def _cmd_ifconfig(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'ifconfig':
-        return ResponsePlan('command_output', 'eth0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500\n        inet 10.0.2.15  netmask 255.255.255.0  broadcast 10.0.2.255\n        ether 08:00:27:ab:cd:ef  txqueuelen 1000  (Ethernet)\n\nlo: flags=73<UP,LOOPBACK,RUNNING>  mtu 65536\n        inet 127.0.0.1  netmask 255.0.0.0', '0')
+        return ResponsePlan('command_output', hardware.ifconfig_text(), '0')
     return None
 
 # One description of the virtual network, shared by ifconfig/ip/route/arp so
@@ -859,13 +899,13 @@ _NET_IFACES = (
     ("lo", 1, "LOOPBACK,UP,LOWER_UP", 65536, "noqueue", "UNKNOWN", "loopback",
      "00:00:00:00:00:00", "00:00:00:00:00:00"),
     ("eth0", 2, "BROADCAST,MULTICAST,UP,LOWER_UP", 1500, "fq_codel", "UP", "ether",
-     "08:00:27:ab:cd:ef", "ff:ff:ff:ff:ff:ff"),
+     hardware.MAC, "ff:ff:ff:ff:ff:ff"),
 )
 _NET_ADDRS = {
     "lo": (("inet", "127.0.0.1/8", None, "host", ""),
            ("inet6", "::1/128", None, "host", "")),
     "eth0": (("inet", "10.0.2.15/24", "10.0.2.255", "global", "dynamic"),
-             ("inet6", "fe80::a00:27ff:feab:cdef/64", None, "link", "")),
+             ("inet6", f"{hardware.link_local_ipv6()}/64", None, "link", "")),
 }
 _NET_GATEWAY = "10.0.2.2"
 _NET_GATEWAY_MAC = "52:54:00:12:35:02"
@@ -1132,7 +1172,7 @@ def _cmd_stat(ctx: _Ctx) -> ResponsePlan | None:
 
 def _cmd_mount(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'mount':
-        return ResponsePlan('command_output', 'sysfs on /sys type sysfs (rw,nosuid,nodev,noexec,relatime)\nproc on /proc type proc (rw,nosuid,nodev,noexec,relatime)\nudev on /dev type devtmpfs (rw,nosuid,relatime,size=587484k,nr_inodes=146871,mode=755)\ndevpts on /dev/pts type devpts (rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=666)\ntmpfs on /run type tmpfs (rw,nosuid,nodev,noexec,relatime,size=121760k,mode=755)\n/dev/sda1 on / type ext4 (rw,relatime)\nsecurityfs on /sys/kernel/security type securityfs (rw,nosuid,nodev,noexec,relatime)\ntmpfs on /dev/shm type tmpfs (rw,nosuid,nodev)\ntmpfs on /run/lock type tmpfs (rw,nosuid,nodev,noexec,relatime,size=5120k)\ncgroup2 on /sys/fs/cgroup type cgroup2 (rw,nosuid,nodev,noexec,relatime,nsdelegate)\ntmpfs on /run/user/0 type tmpfs (rw,nosuid,nodev,relatime,size=121760k,mode=700,uid=0,gid=0)\n', '0')
+        return ResponsePlan('command_output', hardware.mount_text(), '0')
     return None
 
 _SYMBOLIC_CLAUSE_RE = re.compile(r'^([ugoa]*)((?:[+\-=][rwxXst]*)+)$')
@@ -2110,6 +2150,10 @@ _ROUTES: tuple = (
     _cmd_date,
     _cmd_ps,
     _cmd_df,
+    _cmd_free,
+    _cmd_nproc,
+    _cmd_lsb_release,
+    _cmd_dmesg,
     _cmd_hostname,
     _cmd_apt,
     _cmd_uptime,
