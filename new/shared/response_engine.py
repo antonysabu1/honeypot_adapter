@@ -1566,6 +1566,43 @@ def _cmd_sleep(ctx: _Ctx) -> ResponsePlan | None:
         return ResponsePlan('command_output', '', '0')
     return None
 
+def _cmd_crontab(ctx: _Ctx) -> ResponsePlan | None:
+    if ctx.base != 'crontab':
+        return None
+
+    cron_file = f'/var/spool/cron/crontabs/{ctx.username}'
+
+    # crontab -l — list the current user's crontab
+    if '-l' in ctx.args:
+        content = ctx.fs.cat(cron_file) if ctx.fs.exists(cron_file) else ''
+        if not content:
+            return ResponsePlan('command_output', 'no crontab for root\n', '1')
+        return ResponsePlan('command_output', content, '0')
+
+    # crontab -r — remove the crontab (attacker covering tracks)
+    if '-r' in ctx.args:
+        if ctx.fs.exists(cron_file):
+            ctx.fs.rm(cron_file)
+        return ResponsePlan('persistence_attempt', '', '0')
+
+    # crontab -e / crontab <file> — install or edit a crontab.
+    # We can't launch an editor; simulate accepting the input silently
+    # (attackers typically pipe in a file: `echo '...' | crontab -`).
+    # Record the new entry if a filename was given.
+    if '-e' in ctx.args:
+        return ResponsePlan('persistence_attempt', '', '0')
+
+    # `crontab <file>` — install from a file path
+    file_args = [a for a in ctx.args if not a.startswith('-')]
+    if file_args:
+        src = _resolve_path(file_args[0], ctx.cwd)
+        content = ctx.fs.cat(src) if ctx.fs.exists(src) else ''
+        ctx.fs.write(cron_file, content)
+        return ResponsePlan('persistence_attempt', '', '0')
+
+    return ResponsePlan('command_output', 'crontab: usage error: unrecognized option\n', '1')
+
+
 def _cmd_sudo(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base != 'sudo':
         return None
@@ -2018,6 +2055,7 @@ _ROUTES: tuple = (
     _cmd_sleep,
     _cmd_ssh,
     _cmd_sudo,
+    _cmd_crontab,
 )
 
 def decide_response(
