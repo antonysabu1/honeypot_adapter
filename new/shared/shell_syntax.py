@@ -23,7 +23,7 @@ DEVNULL = "/dev/null"
 _OPERATORS = ("2>&1", "&>>", ">&", "2>>", "1>>", "2>", "1>", "&>", ">>", ">")
 
 # Filters a pipeline may hand text to. Anything else is refused, not guessed.
-FILTERS = ("cat", "grep", "head", "tail", "cut", "sort", "uniq", "wc", "base64")
+FILTERS = ("cat", "grep", "head", "tail", "cut", "sort", "uniq", "wc", "base64", "sed", "tr")
 
 
 @dataclass
@@ -320,7 +320,229 @@ def apply_filter(stage: str, text: str) -> tuple[str, str] | None:
         return (f"{len(lines)} {len(text.split())} "
                 f"{len(text.encode('utf-8'))}\n"), "0"
 
+    if name == "sed":
+        return _sed(args, text)
+
+    if name == "tr":
+        return _tr(args, text)
+
     return None
+
+
+# ── sed ─────────────────────────────────────────────────────────────────────
+
+def _sed_regex(pattern: str, extended: bool, ignore_case: bool = False) -> "re.Pattern[str]":
+    """A sed pattern as a Python regex (BRE escapes swapped when not -E)."""
+    if not extended:
+        out, i = [], 0
+        while i < len(pattern):
+            c = pattern[i]
+            if c == "\\" and i + 1 < len(pattern):
+                nxt = pattern[i + 1]
+                out.append(nxt if nxt in "(){}+?|" else "\\" + nxt)
+                i += 2
+                continue
+            out.append("\\" + c if c in "(){}+?|" else c)
+            i += 1
+        pattern = "".join(out)
+    return re.compile(pattern, re.IGNORECASE if ignore_case else 0)
+
+
+def _sed_replacement(repl: str):
+    def expand(m: "re.Match[str]") -> str:
+        out, i = [], 0
+        while i < len(repl):
+            c = repl[i]
+            if c == "\\" and i + 1 < len(repl):
+                nxt = repl[i + 1]
+                if nxt.isdigit():
+                    out.append(m.group(int(nxt)) or "")
+                elif nxt == "n":
+                    out.append("\n")
+                elif nxt == "t":
+                    out.append("\t")
+                else:
+                    out.append(nxt)
+                i += 2
+                continue
+            out.append(m.group(0) if c == "&" else c)
+            i += 1
+        return "".join(out)
+    return expand
+
+
+def _split_delimited(text: str, delim: str, count: int) -> list[str] | None:
+    """Split `a/b/c` on an unescaped delimiter into ``count`` leading parts."""
+    parts, cur, i = [], [], 0
+    while i < len(text) and len(parts) < count:
+        c = text[i]
+        if c == "\\" and i + 1 < len(text):
+            cur.append(text[i + 1] if text[i + 1] == delim else c + text[i + 1])
+            i += 2
+            continue
+        if c == delim:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(c)
+        i += 1
+    if len(parts) < count:
+        return None
+    return parts + ["".join(cur) + text[i:]] if cur or i < len(text) else parts + [""]
+
+
+def _sed_parse(script: str, extended: bool):
+    """Parse a script into [(address, command, argument)]; None on a syntax error."""
+    commands = []
+    for chunk in re.split(r";|\n", script):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        m = re.match(r"^(?:(\d+|\$)(?:,(\d+|\$))?|/((?:[^/\\]|\\.)*)/(I?))?\s*([sdpq])(.*)$", chunk)
+        if not m:
+            return None
+        first, last, rx, flag_i, cmd, rest = m.groups()
+        if rx is not None:
+            address = ("re", _sed_regex(rx, extended, bool(flag_i)))
+        elif first is not None:
+            address = ("range", first, last)
+        else:
+            address = None
+        arg = None
+        if cmd == "s":
+            if not rest:
+                return None
+            parts = _split_delimited(rest[1:], rest[0], 2)
+            if parts is None:
+                return None
+            pattern, repl, flags = parts[0], parts[1], parts[2] if len(parts) > 2 else ""
+            try:
+                arg = (_sed_regex(pattern, extended, "I" in flags or "i" in flags),
+                       _sed_replacement(repl), "g" in flags, "p" in flags)
+            except re.error:
+                return None
+        commands.append((address, cmd, arg))
+    return commands
+
+
+def _sed(args: list[str], text: str) -> tuple[str, str]:
+    quiet = extended = False
+    scripts: list[str] = []
+    rest = []
+    it = iter(range(len(args)))
+    for i in it:
+        a = args[i]
+        if a in ("-n", "--quiet", "--silent"):
+            quiet = True
+        elif a in ("-E", "-r", "--regexp-extended"):
+            extended = True
+        elif a == "-e" and i + 1 < len(args):
+            scripts.append(_unquote(args[i + 1]))
+            next(it, None)
+        elif a.startswith("-") and len(a) > 1 and a[1:].replace("n", "").replace("E", "").replace("r", "").replace("i", "") == "":
+            quiet = quiet or "n" in a
+            extended = extended or "E" in a or "r" in a
+        elif a.startswith("-i"):
+            continue
+        else:
+            rest.append(a)
+    if not scripts:
+        if not rest:
+            return ("Usage: sed [OPTION]... {script-only-if-no-other-script} [input-file]...\n", "1")
+        scripts.append(_unquote(rest[0]))
+    commands = _sed_parse(";".join(scripts), extended)
+    if commands is None:
+        return (f"sed: -e expression #1, char {len(scripts[0])}: unterminated `s' command\n", "1")
+    lines = text.splitlines()
+    total = len(lines)
+
+    def matches(address, number: int, line: str) -> bool:
+        if address is None:
+            return True
+        if address[0] == "re":
+            return bool(address[1].search(line))
+        _kind, first, last = address
+        lo = total if first == "$" else int(first)
+        if last is None:
+            return number == lo
+        hi = total if last == "$" else int(last)
+        return lo <= number <= hi
+
+    out: list[str] = []
+    for number, line in enumerate(lines, 1):
+        deleted = printed_by_cmd = False
+        for address, cmd, arg in commands:
+            if not matches(address, number, line):
+                continue
+            if cmd == "d":
+                deleted = True
+                break
+            if cmd == "p":
+                out.append(line)
+            elif cmd == "q":
+                if not quiet:
+                    out.append(line)
+                return "".join(ln + "\n" for ln in out), "0"
+            elif cmd == "s":
+                regex, repl, global_, print_ = arg
+                new = regex.sub(repl, line, count=0 if global_ else 1)
+                if new != line and print_:
+                    printed_by_cmd = True
+                line = new
+        if not deleted and not quiet:
+            out.append(line)
+        elif not deleted and printed_by_cmd:
+            out.append(line)
+    return "".join(ln + "\n" for ln in out), "0"
+
+
+# ── tr ──────────────────────────────────────────────────────────────────────
+
+_TR_CLASSES = {
+    "lower": "abcdefghijklmnopqrstuvwxyz", "upper": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "digit": "0123456789", "alpha": "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "alnum": "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+    "space": " \t\n\r\v\f", "punct": "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", "blank": " \t",
+}
+
+
+def _tr_set(spec: str) -> str:
+    spec = spec.replace("\\n", "\n").replace("\\t", "\t").replace("\\r", "\r").replace("\\\\", "\\")
+    out, i = [], 0
+    while i < len(spec):
+        m = re.match(r"\[:(\w+):\]", spec[i:])
+        if m:
+            out.append(_TR_CLASSES.get(m.group(1), ""))
+            i += m.end()
+        elif i + 2 < len(spec) and spec[i + 1] == "-":
+            out.append("".join(chr(c) for c in range(ord(spec[i]), ord(spec[i + 2]) + 1)))
+            i += 3
+        else:
+            out.append(spec[i])
+            i += 1
+    return "".join(out)
+
+
+def _tr(args: list[str], text: str) -> tuple[str, str]:
+    flags = "".join(a[1:] for a in args if a.startswith("-") and len(a) > 1)
+    sets = [_unquote(a) for a in args if not (a.startswith("-") and len(a) > 1)]
+    delete, squeeze, complement = "d" in flags, "s" in flags, "c" in flags or "C" in flags
+    if not sets or (not delete and len(sets) < 2 and not squeeze):
+        return ("tr: missing operand\nTry 'tr --help' for more information.\n", "1")
+    first = _tr_set(sets[0])
+    chars = [c for c in dict.fromkeys(text) if c not in first] if complement else list(first)
+    out = text
+    if delete:
+        out = "".join(c for c in out if c not in chars)
+    elif len(sets) > 1:
+        second = _tr_set(sets[1])
+        if second:
+            table = {ord(c): second[min(i, len(second) - 1)] for i, c in enumerate(chars)}
+            out = out.translate(table)
+    if squeeze:
+        squeeze_set = _tr_set(sets[-1]) if (len(sets) > 1 or not delete) else ""
+        out = re.sub("(" + "|".join(re.escape(c) for c in squeeze_set) + ")+", lambda m: m.group(0)[0], out) if squeeze_set else out
+    return out, "0"
 
 
 def _unquote(token: str) -> str:

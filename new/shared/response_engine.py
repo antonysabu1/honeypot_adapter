@@ -199,6 +199,10 @@ def _cmd_view(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base not in _VIEW_CMDS:
         return None
 
+    if ctx.base == 'tr':
+        # tr only ever reads standard input; with none piped it sees end-of-file.
+        return ResponsePlan('command_output', '', '0')
+
     path = _file_operand(ctx.args, ctx.cwd)
     if path is None:
         return ResponsePlan('command_not_found',
@@ -210,6 +214,12 @@ def _cmd_view(ctx: _Ctx) -> ResponsePlan | None:
         return _denied(f'{ctx.base}: {path}: Permission denied\n')
 
     text, status = apply_filter(ctx.cmd, ctx.fs.cat(path))
+    if ctx.base == 'sed' and any(a.startswith('-i') for a in ctx.args):
+        # In-place edit: write the result back, print nothing.
+        if status != '0' or not can_write(ctx.fs, path, ctx.identity):
+            return _denied(f"sed: couldn't open temporary file {posixpath.dirname(path)}/sedXXXXXX: Permission denied\n")
+        ctx.fs.write_file(path, text)
+        return ResponsePlan('command_output', '', '0')
     if ctx.base == 'wc':
         # bash names the file it counted after the counts.
         text = text.rstrip('\n') + ' ' + path + '\n'

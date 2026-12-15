@@ -215,3 +215,40 @@ def test_ssh_is_listening_on_22_and_apache_on_80():
     assert ":22" in listeners and ":80" in listeners
     assert ":631" not in listeners          # a CUPS port on a headless server was a tell
     assert "tcp6       0      0 :::80" in out("so-3", "netstat -tln")
+
+
+# ── pipeline filters every shell has ────────────────────────────────────────
+
+def test_sed_common_forms():
+    assert out("sd-1", "sed -n 1,2p /etc/passwd").splitlines() == out("sd-1", "head -2 /etc/passwd").splitlines()
+    assert out("sd-1", "sed -n '$p' /etc/hostname") == "web01\n"
+    assert out("sd-1", "cat /etc/hostname | sed 's/web/db/'").strip() == "db01"
+    assert out("sd-1", "cat /etc/passwd | sed '/nologin/d' | wc -l").strip().isdigit()
+    assert "ROOT" in out("sd-1", "cat /etc/passwd | sed 's/root/ROOT/g' | head -1")
+    assert run("sd-1", "sed -n 1,2p /etc/passwd").status == "0"
+
+
+def test_sed_in_place_edits_the_fake_file():
+    run("sd-2", "echo 'PermitRootLogin no' > /tmp/sshd_test")
+    assert run("sd-2", "sed -i 's/no/yes/' /tmp/sshd_test").content == ""
+    assert out("sd-2", "cat /tmp/sshd_test") == "PermitRootLogin yes\n"
+
+
+def test_tr_translates_deletes_and_squeezes():
+    assert out("sd-3", "echo hello | tr a-z A-Z").strip() == "HELLO"
+    assert out("sd-3", "echo a:b:c | tr -d ':'").strip() == "abc"
+    assert out("sd-3", "echo 'a   b' | tr -s ' '").strip() == "a b"
+    assert out("sd-3", "echo 'a:b' | tr ':' ' '").strip() == "a b"
+
+
+def test_root_shadow_hash_is_real_and_unlocked():
+    shadow = out("sd-4", "grep ^root /etc/shadow")
+    assert shadow.startswith("root:$6$") and "root:*" not in shadow
+
+
+def test_stat_nanoseconds_do_not_repeat():
+    for line in FakeFilesystem().stat("/etc/passwd").splitlines():
+        m = re.search(r"\.(\d{9}) \+0000", line)
+        if m:
+            digits = m.group(1)
+            assert digits[:3] != digits[3:6] or digits[3:6] != digits[6:], digits

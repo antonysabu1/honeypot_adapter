@@ -79,7 +79,7 @@ _PASSWD_HEADER = (
 )
 
 _SHADOW_HEADER = (
-    "root:*:19840:0:99999:7:::\n"
+    "root:$6$Qm4eN8cXr2Lk$ef6QfDPq7poapd5Lrs4Q1JSsZF7M5oDomJIxd1LQ0D9ihABQ5bXPL4pffTFSGQ0Hc.4zu2iE7kMxWtbbX8eCJ.:19840:0:99999:7:::\n"
     "daemon:*:19840:0:99999:7:::\n"
     "bin:*:19840:0:99999:7:::\n"
     "sys:*:19840:0:99999:7:::\n"
@@ -1000,7 +1000,7 @@ def _ls_time(t: datetime) -> str:
 
 def _stat_time(t: datetime, key: str) -> str:
     """`2026-12-04 06:27:05.123456789 +0000` (nanoseconds, as ext4 stores them)."""
-    ns = t.microsecond * 1000 + persona.jitter(key, 1000)
+    ns = t.microsecond * 1000 + persona.jitter("ns:" + key, 1000)
     return f"{t:%Y-%m-%d %H:%M:%S}.{ns:09d} +0000"
 
 
