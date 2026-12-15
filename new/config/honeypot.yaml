@@ -28,6 +28,6 @@ ai_fallback_max_calls_per_session: 8
 # when an operator opts in. Scheme allow-list and the SSRF host block-list
 # are not configurable here -- they always apply once capture runs. Flat,
 # prefixed keys for the same reason as ai_fallback_* above.
-capture_enabled: false
+capture_enabled: true
 capture_max_bytes: 10485760
 capture_timeout_seconds: 5
