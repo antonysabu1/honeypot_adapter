@@ -189,6 +189,8 @@ class HoneypotSSHServer(asyncssh.SSHServer):
         return True
 
     def public_key_auth_supported(self) -> bool:
+        # Advertise pubkey so clients attempt it and expose their key fingerprint
+        # as intel, but validate_public_key always rejects — password-only server.
         return True
 
     async def validate_password(self, username: str, password: str) -> bool:
@@ -223,11 +225,11 @@ class HoneypotSSHServer(asyncssh.SSHServer):
             protocol="ssh",
             action="pubkey_attempt",
             parameters={"username": username, "fingerprint": fingerprint},
-            response_status="authenticated",
-            response_type="fake_auth_success",
+            response_status="failed",
+            response_type="auth_failure",
             raw_metadata=self._client_metadata(),
         ))
-        return True
+        return False
 
     # ------------------------------------------------------------------
     # Sessions
