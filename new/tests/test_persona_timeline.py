@@ -47,7 +47,7 @@ def test_who_w_last_show_the_connecting_client():
 
 
 def test_own_login_is_recorded_in_auth_log():
-    tail = run("tl-4", "tail -n 2 /var/log/auth.log")
+    tail = run("tl-4", "tail -n 3 /var/log/auth.log")
     assert "Accepted password for root" in tail and persona.hostname() in tail
 
 

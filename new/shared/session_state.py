@@ -114,8 +114,8 @@ def _seed_lures(fs: FakeFilesystem, session_id: str) -> None:
     fs.restamp("/root/.bash_history", mtime=persona.last_login().end)
 
 
-def _login_info(session_id: str) -> tuple[str, datetime]:
-    """The client's address and when it connected, from the session tracker."""
+def _login_info(session_id: str) -> tuple[str, datetime, str]:
+    """The client's address, connect time and protocol, from the session tracker."""
     from shared.session import tracker  # imported late: session.py imports this module
 
     info = tracker.get_session(session_id) or {}
@@ -123,18 +123,22 @@ def _login_info(session_id: str) -> tuple[str, datetime]:
         started = datetime.fromisoformat(info["start_time"])
     except (KeyError, ValueError):
         started = persona.now()
-    return info.get("source_ip") or "10.0.2.2", started
+    return info.get("source_ip") or "10.0.2.2", started, info.get("protocol", "ssh")
 
 
-def _record_login(fs: FakeFilesystem, ip: str, when: datetime, user: str) -> None:
+def _client_port(ip: str, when: datetime) -> int:
+    return 32768 + persona.jitter(f"{ip}:{when}", 28000)
+
+
+def _record_login(fs: FakeFilesystem, ip: str, when: datetime, user: str, pid: int) -> None:
     """Append this session's own login to auth.log, as sshd would have."""
     host = persona.hostname()
-    pid = persona.pid_at(when)
-    port = 32768 + persona.jitter(f"{ip}:{when}", 28000)
+    port = _client_port(ip, when)
     stamp = persona.syslog_stamp(when)
     fs.write_file("/var/log/auth.log", (
         f"{stamp} {host} sshd[{pid}]: Accepted password for {user} from {ip} port {port} ssh2\n"
         f"{stamp} {host} sshd[{pid}]: pam_unix(sshd:session): session opened for user {user}(uid=0) by (uid=0)\n"
+        f"{stamp} {host} systemd-logind[640]: New session {persona.LIVE_SESSION_NO} of user {user}.\n"
     ), append=True)
 
 
@@ -143,11 +147,21 @@ def _new_state(username: str, session_id: str = "") -> SessionState:
     # actual login user (per session-isolation report recommendation).
     fs = FakeFilesystem()
     _seed_lures(fs, session_id or username)
-    login_ip, login_time = _login_info(session_id)
-    _record_login(fs, login_ip, login_time, username)
-    return SessionState(
+    login_ip, login_time, protocol = _login_info(session_id)
+    env = {}
+    if protocol == "ssh":
+        port = _client_port(login_ip, login_time)
+        env = {
+            "SSH_CLIENT": f"{login_ip} {port} 22",
+            "SSH_CONNECTION": f"{login_ip} {port} {persona.PRIMARY_IP} 22",
+            "SSH_TTY": "/dev/pts/0",
+        }
+    env.update({"LOGNAME": "root", "MAIL": "/var/mail/root", "SHLVL": "1",
+                "XDG_SESSION_ID": str(persona.LIVE_SESSION_NO), "XDG_RUNTIME_DIR": "/run/user/0"})
+    state = SessionState(
         fs=fs,
         shell=VirtualShellState(
+            env=env,
             login_ip=login_ip,
             login_time=login_time,
             user=username,
@@ -161,6 +175,8 @@ def _new_state(username: str, session_id: str = "") -> SessionState:
             term="xterm-256color",
         ),
     )
+    _record_login(fs, login_ip, login_time, username, state.shell.sshd_pid)
+    return state
 
 
 def get_state(session_id: str, username: str = "root") -> SessionState:

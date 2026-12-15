@@ -1,5 +1,8 @@
+import ast
 import fnmatch
+import operator
 import os
+import random
 import re
 
 from dataclasses import dataclass
@@ -2164,6 +2167,24 @@ def _decide_command(
     shell_state: "VirtualShellState | None",
     _subst_depth: int = 0,
 ) -> ResponsePlan:
+    """Answer ONE command and remember its exit status for `$?`."""
+    plan = _decide_command_impl(protocol, session_id, cmd, parameters, fs, username,
+                                shell_state, _subst_depth)
+    if shell_state is not None:
+        shell_state.last_status = int(plan.status) if str(plan.status).isdigit() else 1
+    return plan
+
+
+def _decide_command_impl(
+    protocol: str,
+    session_id: str,
+    cmd: str,
+    parameters: dict,
+    fs: FakeFilesystem,
+    username: str,
+    shell_state: "VirtualShellState | None",
+    _subst_depth: int = 0,
+) -> ResponsePlan:
     """Answer ONE command (no sequencing, pipes or redirection).
 
     Every command lives in its own small handler in _ROUTES, tried in order, so
@@ -2188,9 +2209,12 @@ def _decide_command(
     # tokenizing: shlex has no idea `$(cat /etc/hostname)` is one unit,
     # so splitting first would tear a multi-word inner command apart at
     # its own spaces before substitution ever saw the whole thing.
-    _cmd_subst = _expand_cmdsubst_str(
-        cmd, protocol, session_id, fs, username, shell_state, _subst_depth
-    ) if cmd else cmd
+    try:
+        _cmd_subst = _expand_cmdsubst_str(
+            cmd, protocol, session_id, fs, username, shell_state, _subst_depth
+        ) if cmd else cmd
+    except _ExpansionError as exc:
+        return ResponsePlan('command_output', f"bash: {exc}\n", '1')
     _had_subst = _cmd_subst != cmd
     _base_tokens = shell_tokenize(_cmd_subst) if _cmd_subst else []
     _cwd = parameters.get('cwd', shell_state.cwd)
@@ -2202,7 +2226,8 @@ def _decide_command(
     # do we rebuild base/args from what's left; otherwise they keep
     # coming from their normal sources, unchanged, for every ordinary
     # command line.
-    _after_assign = _consume_assignments(_base_tokens, shell_state.env) if _base_tokens else []
+    _special = _special_params(shell_state)
+    _after_assign = _consume_assignments(_base_tokens, shell_state.env, _special) if _base_tokens else []
     _args_param = parameters.get('args')
     if len(_after_assign) != len(_base_tokens) or _had_subst or _args_param is None:
         # Rebuild from the (possibly substitution-/assignment-adjusted)
@@ -2215,8 +2240,8 @@ def _decide_command(
     else:
         _raw_args = _args_param
 
-    _base_word = _expand_vars_str(_base_tokens[0], shell_state.env) if _base_tokens else ''
-    _args_vars = _expand_vars(_raw_args, shell_state.env)
+    _base_word = _expand_vars_str(_base_tokens[0], shell_state.env, _special) if _base_tokens else ''
+    _args_vars = _expand_vars(_raw_args, shell_state.env, _special)
 
     ctx = _Ctx(
         cmd=_cmd_subst,
@@ -2314,10 +2339,10 @@ def _expand_glob_arg(arg: str, cwd: str, fs: FakeFilesystem) -> list:
 
 
 _ASSIGN_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*=')
-_VAR_RE = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)')
+_VAR_RE = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)|\$([$?!])')
 
 
-def _consume_assignments(tokens: list, env: dict) -> list:
+def _consume_assignments(tokens: list, env: dict, special: dict | None = None) -> list:
     """Strip and apply any leading `NAME=value` tokens (`FOO=bar cmd ...`,
     or a bare `FOO=bar` with nothing after it), the way bash sets them in
     the environment before running whatever command follows -- here,
@@ -2333,26 +2358,61 @@ def _consume_assignments(tokens: list, env: dict) -> list:
         # it's exactly what a PATH-hijack ("PATH=/tmp:$PATH") or a
         # persistence one-liner needs to actually work instead of
         # literally setting the variable to the text "$PATH".
-        env[name] = _expand_vars_str(value, env)
+        env[name] = _expand_vars_str(value, env, special)
         i += 1
     return tokens[i:]
 
 
-def _expand_vars_str(s: str, env: dict) -> str:
-    """Expand `$VAR`/`${VAR}` the way bash does, an unset variable
-    expanding to an empty string.
+def _special_params(st: "VirtualShellState | None") -> dict:
+    """Parameters bash provides itself: not in the environment, but `echo $$`
+    and `echo $RANDOM` must still answer. Values may be callables so each
+    expansion is fresh.
+    """
+    if st is None:
+        return {}
+    return {
+        "$": str(st.shell_pid),
+        "?": str(st.last_status),
+        "!": "",
+        "PPID": str(st.sshd_pid),
+        "BASHPID": str(st.shell_pid),
+        "UID": str(st.uid),
+        "EUID": str(st.uid),
+        "HOSTNAME": persona.hostname(),
+        "RANDOM": lambda: str(random.randrange(32768)),
+        "SECONDS": lambda: str(int((persona.now() - st.login_time).total_seconds())),
+        "OSTYPE": "linux-gnu",
+        "HOSTTYPE": "x86_64",
+        "MACHTYPE": "x86_64-pc-linux-gnu",
+        "BASH_VERSION": "5.1.16(1)-release",
+    }
+
+
+def _expand_vars_str(s: str, env: dict, special: dict | None = None) -> str:
+    """Expand `$VAR`/`${VAR}` (and `$$`, `$?`, `$!`) the way bash does, an
+    unset variable expanding to an empty string.
 
     `shell_tokenize` already strips quotes before this ever runs, so the
     real-bash distinction between single quotes (no expansion) and double
     quotes/unquoted (expansion) is lost -- every `$VAR`-looking token
     gets expanded regardless of how it was quoted. Same tier of known
-    limitation as glob expansion's quoted-pattern gap.
+    limitation as glob expansion's quoted-pattern gap. That is also why
+    `$0`, `$#` and `$@` are left alone: they appear inside awk/sed scripts.
     """
-    return _VAR_RE.sub(lambda m: env.get(m.group(1) or m.group(2), ''), s)
+    special = special or {}
+
+    def lookup(m: re.Match) -> str:
+        name = m.group(1) or m.group(2) or m.group(3)
+        if name in env:
+            return env[name]
+        value = special.get(name, '')
+        return value() if callable(value) else value
+
+    return _VAR_RE.sub(lookup, s)
 
 
-def _expand_vars(args: list, env: dict) -> list:
-    return [_expand_vars_str(a, env) for a in args]
+def _expand_vars(args: list, env: dict, special: dict | None = None) -> list:
+    return [_expand_vars_str(a, env, special) for a in args]
 
 
 _MAX_SUBST_DEPTH = 6
@@ -2433,6 +2493,116 @@ def _unmask_cmdsubst(s: str, originals: list) -> str:
     return _SUBST_PLACEHOLDER_RE.sub(lambda m: originals[int(m.group(1))], s)
 
 
+_ARITH_BINARY = {
+    ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+    ast.LShift: operator.lshift, ast.RShift: operator.rshift,
+    ast.BitAnd: operator.and_, ast.BitOr: operator.or_, ast.BitXor: operator.xor,
+}
+_ARITH_COMPARE = {
+    ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
+    ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge,
+}
+_ARITH_LIMIT = 1 << 64
+
+
+def _arith_div(a: int, b: int, want_mod: bool) -> int:
+    """C-style integer division and remainder: truncate toward zero."""
+    if b == 0:
+        raise ZeroDivisionError
+    q = abs(a) // abs(b)
+    if (a < 0) != (b < 0):
+        q = -q
+    return a - b * q if want_mod else q
+
+
+class _ExpansionError(Exception):
+    """A shell expansion failed the way bash aborts the whole command line."""
+
+
+def _eval_arith(expr: str, shell_state: "VirtualShellState") -> int | None:
+    """Evaluate the inside of `$(( ... ))` with bash's integer semantics.
+
+    Only integer literals, shell variables and arithmetic/bitwise/comparison
+    operators are understood; anything else (assignment, ternary) returns
+    None so the caller leaves the text alone. Division by zero and malformed
+    expressions raise _ExpansionError carrying bash's own message. Never uses
+    eval: the expression is parsed to an AST and walked.
+    """
+    shown = expr
+    expr = _expand_vars_str(expr, shell_state.env, _special_params(shell_state)).strip()
+    if len(expr) > 200 or any(c in expr for c in "=?:,"):
+        return None
+    if not expr:
+        return 0
+    expr = expr.replace("&&", " and ").replace("||", " or ")
+    expr = re.sub(r"!(?!=)", " not ", expr)
+    expr = re.sub(r"\b0[0-7]+\b", lambda m: str(int(m.group(0), 8)), expr)
+    try:
+        tree = ast.parse(expr, mode="eval")
+        value = _arith_node(tree.body, shell_state.env)
+    except ZeroDivisionError:
+        token = re.split(r"[/%]", expr)[-1].strip()
+        raise _ExpansionError(f'{shown}: division by 0 (error token is "{token}")')
+    except SyntaxError:
+        token = expr.split()[-1] if expr.split() else expr
+        raise _ExpansionError(f'{shown}: syntax error: operand expected (error token is "{token}")')
+    except (ValueError, RecursionError, OverflowError):
+        return None
+    return int(value)
+
+
+def _arith_node(node: ast.AST, env: dict) -> int:
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return node.value
+    if isinstance(node, ast.Name):
+        raw = str(env.get(node.id, "0")).strip()
+        return int(raw) if re.fullmatch(r"-?\d+", raw) else 0
+    if isinstance(node, ast.UnaryOp):
+        v = _arith_node(node.operand, env)
+        if isinstance(node.op, ast.USub):
+            return -v
+        if isinstance(node.op, ast.UAdd):
+            return v
+        if isinstance(node.op, ast.Invert):
+            return ~v
+        if isinstance(node.op, ast.Not):
+            return int(not v)
+    if isinstance(node, ast.BinOp):
+        a, b = _arith_node(node.left, env), _arith_node(node.right, env)
+        if isinstance(node.op, ast.Div):
+            return _arith_div(a, b, False)
+        if isinstance(node.op, ast.FloorDiv):
+            raise ValueError("`//` is not shell arithmetic")
+        if isinstance(node.op, ast.Mod):
+            return _arith_div(a, b, True)
+        if isinstance(node.op, ast.Pow):
+            if b < 0 or b > 64 or abs(a) > _ARITH_LIMIT:
+                raise OverflowError
+            return a ** b
+        op = _ARITH_BINARY.get(type(node.op))
+        if op is None:
+            raise ValueError("unsupported operator")
+        if isinstance(node.op, (ast.LShift, ast.RShift)) and not 0 <= b <= 64:
+            raise OverflowError
+        result = op(a, b)
+        if abs(result) > _ARITH_LIMIT * _ARITH_LIMIT:
+            raise OverflowError
+        return result
+    if isinstance(node, ast.BoolOp):
+        values = [_arith_node(v, env) for v in node.values]
+        return int(all(values)) if isinstance(node.op, ast.And) else int(any(values))
+    if isinstance(node, ast.Compare):
+        left = _arith_node(node.left, env)
+        for op, comparator in zip(node.ops, node.comparators):
+            right = _arith_node(comparator, env)
+            fn = _ARITH_COMPARE.get(type(op))
+            if fn is None or not fn(left, right):
+                return 0
+            left = right
+        return 1
+    raise ValueError("unsupported expression")
+
+
 def _expand_cmdsubst_str(
     s: str, protocol: str, session_id: str, fs: FakeFilesystem,
     username: str, shell_state: "VirtualShellState | None", depth: int,
@@ -2456,6 +2626,11 @@ def _expand_cmdsubst_str(
         if found is None:
             break
         start, end, inner = found
+        if s.startswith("$((", start) and s[:end].endswith("))"):
+            value = _eval_arith(s[start + 3:end - 2], shell_state)
+            if value is not None:
+                s = s[:start] + str(value) + s[end:]
+                continue
         try:
             inner_state = shell_state.copy()
             plan, _ = decide_line(

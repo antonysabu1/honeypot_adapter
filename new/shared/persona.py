@@ -26,6 +26,9 @@ MACHINE = "x86_64"
 
 PRIMARY_IP = "10.0.2.15"
 ADMIN_IP = "10.0.1.45"
+# systemd-logind numbers sessions from boot; the admin logins in the seeded
+# auth.log are 13 and 20, so a connection made now is the next one.
+LIVE_SESSION_NO = 27
 
 _START = datetime.now(timezone.utc).replace(microsecond=0)
 _BOOT = _START - timedelta(days=11, hours=4, minutes=17, seconds=9)

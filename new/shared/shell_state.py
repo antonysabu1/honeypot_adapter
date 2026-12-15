@@ -63,6 +63,15 @@ class VirtualShellState:
     login_time: datetime = field(default_factory=persona.now)
     tty: str = "pts/0"
 
+    # Process identity: the sshd session process, this shell, and the next
+    # PID a command run from it would get. 0 means "derive from the login".
+    sshd_pid: int = 0
+    shell_pid: int = 0
+    pid_cursor: int = 0
+
+    # Exit status of the previous command, for $?.
+    last_status: int = 0
+
     # Hostname, as configured in persona
     hostname: str = field(default_factory=lambda: persona.hostname())
 
@@ -80,6 +89,11 @@ class VirtualShellState:
                 int(self.umask, 8)
             except ValueError:
                 self.umask = "022"
+        if not self.shell_pid:
+            seed = f"{self.login_ip}:{self.login_time.isoformat()}"
+            self.sshd_pid, self.shell_pid = persona.session_pids(self.login_time, seed)
+        if not self.pid_cursor:
+            self.pid_cursor = self.shell_pid + 1
         # Ensure gid is in groups
         if self.gid not in self.groups:
             self.groups = frozenset([self.gid] | set(self.groups))
@@ -113,8 +127,22 @@ class VirtualShellState:
             login_ip=self.login_ip,
             login_time=self.login_time,
             tty=self.tty,
+            sshd_pid=self.sshd_pid,
+            shell_pid=self.shell_pid,
+            pid_cursor=self.pid_cursor,
+            last_status=self.last_status,
             hostname=self.hostname,
         )
+
+    def spawn_pid(self) -> int:
+        """PID for the next process started from this shell.
+
+        The host forks in the background too, so the number never lags behind
+        the machine-wide counter and is not simply the previous one plus one.
+        """
+        pid = max(self.pid_cursor, persona.pid_at(persona.now()))
+        self.pid_cursor = pid + 1 + persona.jitter(f"{self.shell_pid}:{pid}", 3)
+        return pid
 
     def env_var(self, name: str, default: str | None = None) -> str:
         """Return an environment variable, falling back to default."""
