@@ -51,7 +51,7 @@ ok &= check("ssh", "id", {"args": []}, "id",
                 "uid=0(root) gid=0(root) groups=0(root)", "command_output"
 )
 ok &= check("ssh", "uptime", {"args": []}, "uptime",
-                "up 2 days", "command_output"
+                "up 11 days", "command_output"
 )
 ok &= check("ssh", "date", {"args": ["+%Y-%m-%d"], "cwd": ROOT}, "date +%Y-%m-%d",
                 "2026", "command_output"

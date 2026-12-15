@@ -14,6 +14,9 @@ from __future__ import annotations
 import hashlib
 import threading
 from dataclasses import dataclass
+from datetime import datetime
+
+from shared import persona
 
 from shared.filesystem import FakeFilesystem
 from shared.shell_state import VirtualShellState
@@ -101,6 +104,38 @@ def _seed_lures(fs: FakeFilesystem, session_id: str) -> None:
         f"aws s3 ls s3://{domain.split('.')[0]}-backups/\n"
         f"scp {users[2]}@{domain}:/var/backups/dump.sql .\n"
     )
+    # These files were written at "install", not the moment the attacker
+    # logged in: give them history. The shell history was last saved when
+    # the previous admin session ended.
+    for path in ("/root/.aws", "/root/.aws/credentials", "/root/.ssh/id_rsa",
+                 "/root/.ssh/id_rsa.pub", "/var/www/html/config.php",
+                 "/etc/mysql", "/etc/mysql/my.cnf"):
+        fs.restamp(path)
+    fs.restamp("/root/.bash_history", mtime=persona.last_login().end)
+
+
+def _login_info(session_id: str) -> tuple[str, datetime]:
+    """The client's address and when it connected, from the session tracker."""
+    from shared.session import tracker  # imported late: session.py imports this module
+
+    info = tracker.get_session(session_id) or {}
+    try:
+        started = datetime.fromisoformat(info["start_time"])
+    except (KeyError, ValueError):
+        started = persona.now()
+    return info.get("source_ip") or "10.0.2.2", started
+
+
+def _record_login(fs: FakeFilesystem, ip: str, when: datetime, user: str) -> None:
+    """Append this session's own login to auth.log, as sshd would have."""
+    host = persona.hostname()
+    pid = persona.pid_at(when)
+    port = 32768 + persona.jitter(f"{ip}:{when}", 28000)
+    stamp = persona.syslog_stamp(when)
+    fs.write_file("/var/log/auth.log", (
+        f"{stamp} {host} sshd[{pid}]: Accepted password for {user} from {ip} port {port} ssh2\n"
+        f"{stamp} {host} sshd[{pid}]: pam_unix(sshd:session): session opened for user {user}(uid=0) by (uid=0)\n"
+    ), append=True)
 
 
 def _new_state(username: str, session_id: str = "") -> SessionState:
@@ -108,9 +143,13 @@ def _new_state(username: str, session_id: str = "") -> SessionState:
     # actual login user (per session-isolation report recommendation).
     fs = FakeFilesystem()
     _seed_lures(fs, session_id or username)
+    login_ip, login_time = _login_info(session_id)
+    _record_login(fs, login_ip, login_time, username)
     return SessionState(
         fs=fs,
         shell=VirtualShellState(
+            login_ip=login_ip,
+            login_time=login_time,
             user=username,
             uid=0,
             gid=0,

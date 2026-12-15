@@ -115,16 +115,7 @@ def _ls_one(ctx: _Ctx, path: str, show_all: bool, long_fmt: bool) -> ResponsePla
             return ResponsePlan('directory_listing', ctx.fs.ls_long_single(path) + '\n', '0')
         return ResponsePlan('directory_listing', path + '\n', '0')
     if long_fmt:
-        entries = ctx.fs.ls(path) or []
-        if not show_all:
-            entries = [e for e in entries if not e.startswith('.')]
-        if not entries:
-            return ResponsePlan('directory_listing', '', '0')
-        lines = [f"total {len(entries)}"]
-        for name in entries:
-            child_path = path.rstrip('/') + '/' + name
-            lines.append(ctx.fs.ls_long_single(child_path))
-        return ResponsePlan('directory_listing', '\n'.join(lines) + '\n', '0')
+        return ResponsePlan('directory_listing', ctx.fs.ls_long(path, show_all), '0')
     contents = ctx.fs.ls(path) or []
     if not show_all:
         contents = [c for c in contents if not c.startswith('.')]
@@ -562,22 +553,69 @@ def _cmd_dpkg(ctx: _Ctx) -> ResponsePlan | None:
 
 def _cmd_uptime(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'uptime':
-        return ResponsePlan('command_output', f'{_fake_date()} up 2 days,  3:12,  1 user,  load average: 0.00, 0.01, 0.05', '0')
+        if '-p' in ctx.args or '--pretty' in ctx.args:
+            total = int((persona.now() - persona.boot_time()).total_seconds())
+            days, rest = divmod(total, 86400)
+            weeks, days = divmod(days, 7)
+            hours, rest = divmod(rest, 3600)
+            parts = [f"{n} {unit}{'s' if n != 1 else ''}"
+                     for n, unit in ((weeks, 'week'), (days, 'day'), (hours, 'hour'), (rest // 60, 'minute')) if n]
+            return ResponsePlan('command_output', 'up ' + ', '.join(parts), '0')
+        if '-s' in ctx.args or '--since' in ctx.args:
+            return ResponsePlan('command_output', f"{persona.boot_time():%Y-%m-%d %H:%M:%S}", '0')
+        return ResponsePlan('command_output', persona.uptime_line(), '0')
     return None
 
 def _cmd_who(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'who':
-        return ResponsePlan('command_output', 'root     pts/0        192.168.1.100    Mon Sep  8 10:42   still logged in\n\nwtmp begins Mon Sep  8 10:42:00 2026', '0')
+        st = ctx.shell_state
+        return ResponsePlan(
+            'command_output',
+            f"{'root':<8} {st.tty:<12} {st.login_time:%Y-%m-%d %H:%M} ({st.login_ip})", '0')
     return None
+
+def _last_row(user: str, tty: str, host: str, start, end, ongoing: str | None = None) -> str:
+    date = f"{start:%a %b} {start.day:2d} {start:%H:%M}"
+    row = f"{user:<8} {tty:<12} {host:<16} {date}"
+    if ongoing:
+        return f"{row}   {ongoing}"
+    secs = int((end - start).total_seconds())
+    days, rest = divmod(secs, 86400)
+    span = f"{rest // 3600:02d}:{rest % 3600 // 60:02d}"
+    span = f"{days}+{span}" if days else span
+    return f"{row} - {end:%H:%M}  ({span})"
 
 def _cmd_last(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'last':
-        return ResponsePlan('command_output', 'root     pts/0        192.168.1.100    Mon Sep  8 10:42   still logged in\nroot     pts/0        10.0.0.7         Sun Sep  7 22:15 - 22:41  (00:26)\nreboot   system boot  5.15.0-105-generic Sun Sep  7 21:58   still running\n\nwtmp begins Sun Sep  7 21:58:00 2026', '0')
+        st = ctx.shell_state
+        earlier = persona.past_logins()
+        boot = persona.boot_time()
+        rows = [_last_row('root', st.tty, st.login_ip, st.login_time, None, 'still logged in')]
+        pending_reboot = True
+        for login in earlier:
+            if pending_reboot and login.start < boot:
+                rows.append(_last_row('reboot', 'system boot', persona.KERNEL_RELEASE, boot, None, 'still running'))
+                pending_reboot = False
+            row = _last_row(login.user, login.tty, login.ip, login.start, login.end)
+            if login.start < boot:
+                row = row.replace(f"- {login.end:%H:%M} ", "- down  ", 1)
+            rows.append(row)
+        prev = persona.previous_boot_time()
+        rows.append(_last_row('reboot', 'system boot', persona.KERNEL_RELEASE, prev, boot, None).replace(
+            f"- {boot:%H:%M} ", "- " + f"{boot:%H:%M}" + " ", 1))
+        rows.append('')
+        rows.append(f"wtmp begins {persona.ctime_stamp(prev)}")
+        return ResponsePlan('command_output', '\n'.join(rows), '0')
     return None
 
 def _cmd_w(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'w':
-        return ResponsePlan('command_output', f'{_fake_date()} up 2 days,  3:12,  1 user,  load average: 0.00, 0.01, 0.05\nUSER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT\nroot     pts/0    192.168.1.100    10:42    0.00s  0.02s  0.00s -bash', '0')
+        st = ctx.shell_state
+        return ResponsePlan(
+            'command_output',
+            f"{persona.uptime_line()}\n"
+            "USER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT\n"
+            f"{'root':<8} {st.tty:<8} {st.login_ip:<16} {st.login_time:%H:%M}    0.00s  0.01s  0.00s w", '0')
     return None
 
 def _cmd_nl(ctx: _Ctx) -> ResponsePlan | None:
@@ -1278,7 +1316,7 @@ def _cmd_service(ctx: _Ctx) -> ResponsePlan | None:
 
 def _cmd_journalctl(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'journalctl':
-        return ResponsePlan('command_output', f'-- Logs begin at Mon 2026-09-07 21:58:00 UTC, end at {_fake_date()} --\nSep 08 10:42:11 honeypot systemd[1]: Started OpenBSD Secure Shell server.\nSep 08 10:42:13 honeypot sshd[782]: Server listening on 0.0.0.0 port 22.\nSep 08 10:42:13 honeypot sshd[782]: Server listening on :: port 22.\nSep 08 10:42:18 honeypot sshd[1234]: Accepted password for root from 192.168.1.100 port 51234 ssh2\n', '0')
+        return ResponsePlan('command_output', persona.journal_tail(), '0')
     return None
 
 def _cmd_coredumpctl(ctx: _Ctx) -> ResponsePlan | None:

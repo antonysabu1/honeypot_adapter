@@ -9,6 +9,7 @@ databases (UserDatabase, GroupDatabase) rather than the host's environ.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Dict, FrozenSet, Optional
 
 from shared import persona
@@ -57,6 +58,11 @@ class VirtualShellState:
     # umask (octal string, e.g. "022")
     umask: str = "022"
 
+    # Who is logged in on this shell, for who/w/last and the auth log.
+    login_ip: str = "10.0.2.2"
+    login_time: datetime = field(default_factory=persona.now)
+    tty: str = "pts/0"
+
     # Hostname, as configured in persona
     hostname: str = field(default_factory=lambda: persona.hostname())
 
@@ -104,6 +110,9 @@ class VirtualShellState:
             term=self.term,
             env=dict(self.env),
             umask=self.umask,
+            login_ip=self.login_ip,
+            login_time=self.login_time,
+            tty=self.tty,
             hostname=self.hostname,
         )
 

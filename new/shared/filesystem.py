@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import stat
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from shared import persona
 
-_BOOT = datetime(2026, 9, 8, 10, 42, 13, tzinfo=timezone.utc)
+_BOOT = persona.install_time()
+_INO_BASE = 131072
 
 
 class FilesystemError(Exception):
@@ -30,6 +31,9 @@ class Inode:
     children: dict[str, Inode] = field(default_factory=dict)
     mtime: datetime = field(default_factory=lambda: _BOOT)
     ctime: datetime = field(default_factory=lambda: _BOOT)
+    atime: datetime | None = None
+    btime: datetime | None = None
+    ino: int = 0
 
 
 # ── User / Group databases ──────────────────────────────────────────────────
@@ -334,6 +338,7 @@ class FakeFilesystem:
         self._ino = 0
         self._root = self._make_dir(0o755)
         self._init_tree()
+        self._stamp_tree(self._root, "")
 
     # ── helpers ──────────────────────────────────────────────────────────
 
@@ -341,13 +346,15 @@ class FakeFilesystem:
                   mtime: datetime | None = None) -> Inode:
         self._ino += 1
         t = mtime or _BOOT
-        return Inode(is_dir=True, mode=mode, uid=uid, gid=gid, children={}, mtime=t, ctime=t)
+        return Inode(is_dir=True, mode=mode, uid=uid, gid=gid, children={}, mtime=t, ctime=t,
+                     ino=_INO_BASE + 7 * self._ino)
 
     def _make_file(self, content: str = "", mode: int = 0o644, uid: int = 0,
                    gid: int = 0, mtime: datetime | None = None) -> Inode:
         self._ino += 1
         t = mtime or _BOOT
-        return Inode(is_dir=False, mode=mode, uid=uid, gid=gid, content=content, mtime=t, ctime=t)
+        return Inode(is_dir=False, mode=mode, uid=uid, gid=gid, content=content, mtime=t, ctime=t,
+                     ino=_INO_BASE + 7 * self._ino)
 
     def _split(self, path: str) -> list[str]:
         return [p for p in path.split("/") if p]
@@ -457,14 +464,8 @@ class FakeFilesystem:
         html = d("html", www)
         f("index.html", html, "<html><body>It works!</body></html>")
         log = d("log", var)
-        f("auth.log", log,
-          f"Sep  8 10:42:13 {host} sshd[1234]: Accepted password for root "
-          "from 192.168.1.100 port 51234 ssh2\n"
-          f"Sep  8 10:47:55 {host} sshd[1402]: Failed password for invalid "
-          "user admin from 10.0.0.7 port 44112 ssh2\n")
-        f("syslog", log,
-          f"Sep  8 10:42:11 {host} systemd[1]: Started SSH Socket.\n"
-          f"Sep  8 10:42:13 {host} systemd[1]: Started OpenSSH Server Daemon.\n")
+        f("auth.log", log, persona.auth_log_text())
+        f("syslog", log, persona.syslog_text())
         f("dmesg", log,
           "Linux version 5.15.0-105-generic (buildd@lcy02-amd64-106) "
           "(gcc (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0)\n")
@@ -596,6 +597,24 @@ class FakeFilesystem:
           "Mapped:           412880 kB\n"
           "Shmem:              8192 kB\n")
 
+    def restamp(self, path: str, mtime: datetime | None = None) -> None:
+        """Age a file written after construction to look like it has been there."""
+        n = self._resolve(path)
+        if n is None:
+            return
+        t = persona.seed_times(path)
+        n.mtime, n.ctime, n.atime, n.btime = t.mtime, t.ctime, t.atime, t.btime
+        if mtime is not None:
+            n.mtime = mtime
+            n.ctime = max(n.ctime, mtime)
+
+    def _stamp_tree(self, node: Inode, path: str) -> None:
+        """Give every seeded inode the timestamps a long-installed host has."""
+        t = persona.seed_times(path or "/")
+        node.mtime, node.ctime, node.atime, node.btime = t.mtime, t.ctime, t.atime, t.btime
+        for name, child in node.children.items():
+            self._stamp_tree(child, f"{path}/{name}")
+
     # ── read-only queries ────────────────────────────────────────────────
 
     def exists(self, path: str) -> bool:
@@ -612,7 +631,7 @@ class FakeFilesystem:
     def ls(self, path: str) -> list[str]:
         n = self._resolve(path)
         if n and n.is_dir:
-            return sorted(n.children.keys())
+            return sorted(n.children.keys(), key=_ls_key)
         return []
 
     def cat(self, path: str) -> str:
@@ -651,49 +670,55 @@ class FakeFilesystem:
         mode_str = _fmt_mode(n.mode, n.is_dir)
         uname = self._users.name_by_uid(n.uid) or str(n.uid)
         gname = self._group_name(n.gid) or str(n.gid)
-        ts = n.mtime.strftime("%Y-%m-%d %H:%M:%S")
+        kind = "directory" if n.is_dir else ("regular empty file" if sz == 0 else "regular file")
+        accessed = n.atime or n.mtime
+        born = n.btime or n.ctime
         return (
             f"  File: {path}\n"
-            f"  Size: {sz:<20}Blocks: 8          IO Block: 4096   "
-            f"{'directory' if n.is_dir else 'regular file'}\n"
-            f"  Access: ({oct(n.mode)[2:]}/{mode_str})  "
+            f"  Size: {sz:<10}\tBlocks: {_blocks(n) * 2:<10} IO Block: 4096   {kind}\n"
+            f"Device: 801h/2049d\tInode: {n.ino:<10}  Links: {self._nlink(n)}\n"
+            f"Access: ({n.mode & 0o7777:04o}/{mode_str})  "
             f"Uid: ({n.uid:>5}/{uname:>8})   Gid: ({n.gid:>5}/{gname:>8})\n"
-            f"Access: {ts}.000000000 +0000\n"
-            f"Modify: {ts}.000000000 +0000\n"
-            f"Change: {ts}.000000000 +0000\n"
-            f" Birth: -\n"
+            f"Access: {_stat_time(accessed, path + ':a')}\n"
+            f"Modify: {_stat_time(n.mtime, path + ':m')}\n"
+            f"Change: {_stat_time(n.ctime, path + ':c')}\n"
+            f" Birth: {_stat_time(born, path + ':b')}\n"
         )
 
-    def ls_long(self, path: str) -> str:
-        entries = self.ls(path)
+    def _nlink(self, n: Inode) -> int:
+        if not n.is_dir:
+            return 1
+        return 2 + sum(1 for c in n.children.values() if c.is_dir)
+
+    def _ls_row(self, n: Inode, name: str) -> tuple:
+        uname = self._users.name_by_uid(n.uid) or str(n.uid)
+        gname = self._group_name(n.gid) or str(n.gid)
+        sz = len(n.content.encode()) if not n.is_dir else 4096
+        return (_fmt_mode(n.mode, n.is_dir), self._nlink(n), uname, gname, sz,
+                _ls_time(n.mtime), name)
+
+    def ls_long(self, path: str, show_all: bool = False) -> str:
+        """`ls -l` of a directory: a block total, then aligned columns."""
+        node = self._resolve(path)
+        if node is None or not node.is_dir:
+            return ""
+        entries = [(name, c) for name, c in sorted(node.children.items(), key=lambda kv: _ls_key(kv[0]))
+                   if show_all or not name.startswith(".")]
+        if show_all:
+            parent = self._resolve(self.dirname_of(path)) or node
+            entries = [(".", node), ("..", parent)] + entries
         if not entries:
             return ""
-        lines = [f"total {len(entries)}"]
-        for name in entries:
-            child = self._resolve(f"{path.rstrip('/')}/{name}")
-            if child is None:
-                continue
-            uname = self._users.name_by_uid(child.uid) or str(child.uid)
-            gname = self._group_name(child.gid) or str(child.gid)
-            sz = len(child.content.encode()) if not child.is_dir else 4096
-            ts = child.mtime.strftime("%b %d %H:%M")
-            mode_str = _fmt_mode(child.mode, child.is_dir)
-            lines.append(
-                f"{mode_str} 1 {uname:>8} {gname:>8} {sz:>6} {ts} {name}"
-            )
-        return "\n".join(lines) + "\n"
+        total = sum(_blocks(c) for _, c in entries)
+        lines = _align([self._ls_row(c, name) for name, c in entries])
+        return "\n".join([f"total {total}"] + lines) + "\n"
 
     def ls_long_single(self, path: str) -> str:
         n = self._resolve(path)
         if n is None:
             return f"ls: cannot access '{path}': No such file or directory"
         name = path.rsplit("/", 1)[-1] or path
-        uname = self._users.name_by_uid(n.uid) or str(n.uid)
-        gname = self._group_name(n.gid) or str(n.gid)
-        sz = len(n.content.encode()) if not n.is_dir else 4096
-        ts = n.mtime.strftime("%b %d %H:%M")
-        mode_str = _fmt_mode(n.mode, n.is_dir)
-        return f"{mode_str} 1 {uname:>8} {gname:>8} {sz:>6} {ts} {name}"
+        return _align([self._ls_row(n, name)])[0]
 
     def _group_name(self, gid: int) -> str | None:
         return self._groups.name_by_gid(gid)
@@ -877,3 +902,40 @@ def _fmt_mode(mode: int, is_dir: bool) -> str:
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _ls_key(name: str) -> tuple:
+    """Sort order of `ls` under en_US.UTF-8: case-insensitive, leading dots ignored."""
+    return (name.lstrip(".").lower(), name)
+
+
+def _blocks(n: Inode) -> int:
+    """1K blocks `ls -s` / `ls -l`'s total counts for an inode (4K allocation)."""
+    size = 4096 if n.is_dir else len(n.content.encode())
+    return 0 if size == 0 else -(-size // 4096) * 4
+
+
+def _ls_time(t: datetime) -> str:
+    """`Dec  4 06:27` for recent files, `Oct 15  2021` once older than ~6 months."""
+    age = persona.now() - t
+    if age > timedelta(days=182) or age < timedelta(hours=-1):
+        return f"{t:%b} {t.day:2d}  {t.year}"
+    return f"{t:%b} {t.day:2d} {t:%H:%M}"
+
+
+def _stat_time(t: datetime, key: str) -> str:
+    """`2026-12-04 06:27:05.123456789 +0000` (nanoseconds, as ext4 stores them)."""
+    ns = t.microsecond * 1000 + persona.jitter(key, 1000)
+    return f"{t:%Y-%m-%d %H:%M:%S}.{ns:09d} +0000"
+
+
+def _align(rows: list[tuple]) -> list[str]:
+    """Format `ls -l` rows the way ls does: owner/group left-, sizes right-aligned."""
+    w_link = max(len(str(r[1])) for r in rows)
+    w_user = max(len(r[2]) for r in rows)
+    w_group = max(len(r[3]) for r in rows)
+    w_size = max(len(str(r[4])) for r in rows)
+    return [
+        f"{r[0]} {r[1]:>{w_link}} {r[2]:<{w_user}} {r[3]:<{w_group}} {r[4]:>{w_size}} {r[5]} {r[6]}"
+        for r in rows
+    ]

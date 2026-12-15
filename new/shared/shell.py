@@ -22,7 +22,7 @@ POST_LOGIN_BANNER = (
     " * Management:     https://landscape.canonical.com\r\n"
     " * Support:        https://ubuntu.com/pro\r\n"
     "\r\n"
-    "Last login: Mon Sep  8 10:42:13 2026 from 192.168.1.100\r\n"
+    f"Last login: {persona.ctime_stamp(persona.last_login().start)} from {persona.last_login().ip}\r\n"
     "\r\n"
 )
 
