@@ -3,3 +3,4 @@ asyncssh_adapter/host_key_asyncssh
 asyncssh_adapter/host_key_rsa
 __pycache__/
 .pytest_cache/
+reports/
