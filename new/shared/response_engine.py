@@ -1566,6 +1566,59 @@ def _cmd_sleep(ctx: _Ctx) -> ResponsePlan | None:
         return ResponsePlan('command_output', '', '0')
     return None
 
+def _cmd_sudo(ctx: _Ctx) -> ResponsePlan | None:
+    if ctx.base != 'sudo':
+        return None
+
+    # Strip sudo-level flags (-u, -i, -s, -l, -n, -k, -K, -v, -H, -E)
+    # to find what the attacker actually wants to run.
+    sub_args = [a for a in ctx.args if not a.startswith('-')]
+    sub_cmd = sub_args[0] if sub_args else ''
+
+    # `sudo -l` — list allowed commands. Real output for a typical root user.
+    if '-l' in ctx.args and not sub_cmd:
+        text = (
+            "Matching Defaults entries for root on web01:\n"
+            "    env_reset, mail_badpass,\n"
+            "    secure_path=/usr/local/sbin\\:/usr/local/bin\\:/usr/sbin\\:/usr/bin\\:/sbin\\:/bin\n\n"
+            "User root may run the following commands on web01:\n"
+            "    (ALL : ALL) ALL\n"
+        )
+        return ResponsePlan('command_output', text, '0')
+
+    # `sudo su`, `sudo bash`, `sudo -i`, `sudo -s` — shell escalation.
+    # Already root, so it succeeds silently (real sshd behaviour for root).
+    if sub_cmd in ('su', 'bash', 'sh', 'zsh', '/bin/bash', '/bin/sh') or '-i' in ctx.args or '-s' in ctx.args:
+        return ResponsePlan(
+            'privilege_escalation',
+            '',  # already root — no visible output, just a new prompt
+            '0',
+        )
+
+    # `sudo <anything>` — execute with elevated privilege.
+    # Pass the sub-command back through decide_response so it gets full
+    # static handler coverage. Build a minimal parameter dict for it.
+    if sub_cmd:
+        sub_line = ' '.join(sub_args)
+        inner = decide_response(
+            ctx.cmd.split()[0] if ctx.cmd else 'ssh',  # protocol placeholder
+            '',
+            sub_line,
+            {'args': sub_args[1:], 'username': 'root'},
+            ctx.fs,
+        )
+        return ResponsePlan(
+            'privilege_escalation',
+            inner.content,
+            inner.status,
+            redirect=inner.redirect,
+            cwd=inner.cwd,
+            capture=inner.capture,
+        )
+
+    return ResponsePlan('command_output', f'sudo: no command specified\n', '1')
+
+
 def _cmd_ssh(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'ssh' or ctx.base == 'scp' or ctx.base == 'sftp' or (ctx.base == 'rsync'):
         return ResponsePlan('command_not_found', f'bash: {ctx.base}: command not found\n', '127')
@@ -1964,6 +2017,7 @@ _ROUTES: tuple = (
     _cmd_ping,
     _cmd_sleep,
     _cmd_ssh,
+    _cmd_sudo,
 )
 
 def decide_response(
