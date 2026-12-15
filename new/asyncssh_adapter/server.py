@@ -31,6 +31,8 @@ LEGACY_RSA_KEY_FILE = _HERE.parent / "ssh_adapter" / "host_key"
 
 # Sessions one connection may have open at once: sshd's MaxSessions (default 10).
 MAX_SESSIONS = 10
+# Failed password tries allowed per connection before the server hangs up.
+MAX_AUTH_TRIES = 3
 SERVER_VERSION = "OpenSSH_8.9p1 Ubuntu-3ubuntu0.1"
 
 
@@ -97,6 +99,7 @@ class HoneypotSSHServer(asyncssh.SSHServer):
         self._registered = False
         self._open_sessions = 0
         self._lifetime_timer = None
+        self._auth_failures = 0
 
     def _client_metadata(self) -> dict:
         metadata = {}
@@ -188,6 +191,12 @@ class HoneypotSSHServer(asyncssh.SSHServer):
     def password_auth_supported(self) -> bool:
         return True
 
+    def kbdint_auth_supported(self) -> bool:
+        # AsyncSSH otherwise ties keyboard-interactive to the password
+        # callback, which makes OpenSSH clients show an extra, unusual
+        # "(user@host) Password:" prompt round before the normal one.
+        return False
+
     def public_key_auth_supported(self) -> bool:
         # Advertise pubkey so clients attempt it and expose their key fingerprint
         # as intel, but validate_public_key always rejects — password-only server.
@@ -211,6 +220,16 @@ class HoneypotSSHServer(asyncssh.SSHServer):
             response_type="fake_auth_success" if success else "auth_failure",
             raw_metadata=self._client_metadata(),
         ))
+        if not success:
+            self._auth_failures += 1
+            if self._auth_failures >= MAX_AUTH_TRIES and self._conn is not None:
+                # Let the failure reply go out first, then hang up the way
+                # sshd does once MaxAuthTries is exhausted.
+                asyncio.get_running_loop().call_soon(
+                    self._conn.disconnect,
+                    asyncssh.DISC_PROTOCOL_ERROR,
+                    "Too many authentication failures",
+                )
         return success
 
     def validate_public_key(self, username: str, key) -> bool:
