@@ -6,6 +6,7 @@ from shared.filesystem import FakeFilesystem
 from shared.shell import parse_args
 
 fs = FakeFilesystem()
+fs.write_file("/root/README", "fixture\n")
 
 
 def run(cmd, session="t1"):

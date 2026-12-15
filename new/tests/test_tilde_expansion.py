@@ -20,8 +20,9 @@ r = run("cat ~/.bashrc")
 assert r.status == "0" and "executed by bash" in r.content, r.content
 print("✓ cat ~/.bashrc expands to /root/.bashrc")
 
+run("touch /root/notes.txt")
 r = run("ls ~")
-assert r.status == "0" and "README" in r.content, r.content
+assert r.status == "0" and "notes.txt" in r.content, r.content
 print("✓ ls ~ expands to /root")
 
 cd = resolve_cd("~", "/etc", fs)

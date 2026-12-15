@@ -39,7 +39,7 @@ print("✓ bare busybox shows a version/usage banner")
 
 # which/ls see the binary that now backs all of this.
 r = decide_response("telnet", "bb-5", "which busybox", {"args": ["busybox"]}, fs)
-assert r.content.strip() == "/bin/busybox"
-print("✓ which busybox finds /bin/busybox")
+assert r.content.strip() == "/usr/bin/busybox"
+print("✓ which busybox finds /usr/bin/busybox")
 
 print("All busybox/Mirai-handshake tests passed.")

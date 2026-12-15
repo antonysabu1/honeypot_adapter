@@ -127,26 +127,26 @@ ok &= check("ssh", "netstat -tuln", {"args": ["-tuln"], "cwd": ROOT}, "netstat -
 ok &= check("ssh", "lsof -i :22", {"args": ["-i", ":22"], "cwd": ROOT}, "lsof -i :22",
                 "COMMAND", "command_output"
 )
-ok &= check("ssh", "find /root -name flag.txt", {"args": ["/root", "-name", "flag.txt"], "cwd": ROOT},
-                "find /root -name flag.txt", "/root/flag.txt", "command_output", "0"
+ok &= check("ssh", "find /root -name .bashrc", {"args": ["/root", "-name", ".bashrc"], "cwd": ROOT},
+                "find /root -name .bashrc", "/root/.bashrc", "command_output", "0"
 )
 ok &= check("ssh", "file /bin/bash", {"args": ["/bin/bash"], "cwd": ROOT},
             "file /bin/bash", "ELF", "command_output")
 
-ok &= check("ssh", "stat /root/flag.txt", {"args": ["/root/flag.txt"], "cwd": ROOT},
-                "stat /root/flag.txt", "File: /root/flag.txt", "command_output", "0"
+ok &= check("ssh", "stat /root/.bashrc", {"args": ["/root/.bashrc"], "cwd": ROOT},
+                "stat /root/.bashrc", "File: /root/.bashrc", "command_output", "0"
 )
 ok &= check("ssh", "mount", {"args": [], "cwd": ROOT},
                 "mount",
                 "/dev/sda1", "command_output", "0"
 )
-ok &= check("ssh", "chmod 600 /root/flag.txt", {"args": ["600", "/root/flag.txt"], "cwd": ROOT},
+ok &= check("ssh", "chmod 600 /root/.bashrc", {"args": ["600", "/root/.bashrc"], "cwd": ROOT},
                 "chmod", "", "command_output"
 )
-ok &= check("ssh", "chown root:root /root/flag.txt", {"args": ["root:root", "/root/flag.txt"], "cwd": ROOT},
+ok &= check("ssh", "chown root:root /root/.bashrc", {"args": ["root:root", "/root/.bashrc"], "cwd": ROOT},
                 "chown", "", "command_output"
 )
-ok &= check("ssh", "ln -s /root/flag.txt /tmp/fl", {"args": ["-s", "/root/flag.txt", "/tmp/fl"], "cwd": ROOT},
+ok &= check("ssh", "ln -s /root/.bashrc /tmp/fl", {"args": ["-s", "/root/.bashrc", "/tmp/fl"], "cwd": ROOT},
                 "ln -s", "", "command_output"
 )
 ok &= check("ssh", "rmdir /tmp/x", {"args": ["/tmp/x"], "cwd": ROOT},

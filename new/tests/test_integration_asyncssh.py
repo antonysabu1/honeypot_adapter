@@ -58,7 +58,7 @@ async def run_asyncssh_tests():
             "127.0.0.1",
             port=port,
             username="alice",
-            password="alice123",
+            password="password",
             known_hosts=None,
             client_keys=None,
         )
@@ -66,22 +66,22 @@ async def run_asyncssh_tests():
             term_type="xterm", term_size=(24, 80, 0, 0), encoding=None
         )
 
-        out = await read_until(proc.stdout, b"root@honeypot:~# ")
-        assert b"Welcome to Ubuntu 22.04.3 LTS" in out, f"bad banner: {out!r}"
+        out = await read_until(proc.stdout, b"root@web01:~# ")
+        assert b"Welcome to Ubuntu 22.04.4 LTS" in out, f"bad banner: {out!r}"
         assert b"Documentation:  https://help.ubuntu.com" in out, "missing MOTD"
 
         # whoami reflects the login user
         proc.stdin.write(b"whoami\r")
-        out = await read_until(proc.stdout, b"root@honeypot:~# ")
+        out = await read_until(proc.stdout, b"root@web01:~# ")
         assert b"alice" in out, f"whoami did not return login user: {out!r}"
 
         # cd success -> prompt updates
         proc.stdin.write(b"cd /tmp\r")
-        await read_until(proc.stdout, b"root@honeypot:/tmp# ")
+        await read_until(proc.stdout, b"root@web01:/tmp# ")
 
         # cd failure -> error + prompt unchanged
         proc.stdin.write(b"cd /nonexistent\r")
-        out = await read_until(proc.stdout, b"root@honeypot:/tmp# ")
+        out = await read_until(proc.stdout, b"root@web01:/tmp# ")
         assert b"No such file or directory" in out, f"missing cd error: {out!r}"
 
         # unknown command
@@ -91,7 +91,7 @@ async def run_asyncssh_tests():
 
         # known command after cd
         proc.stdin.write(b"ls /etc\r")
-        out = await read_until(proc.stdout, b"root@honeypot:/tmp# ")
+        out = await read_until(proc.stdout, b"root@web01:/tmp# ")
         assert b"passwd" in out and b"shadow" in out, f"bad ls output: {out!r}"
 
         # exit -> logout + process ends
@@ -110,7 +110,7 @@ async def run_asyncssh_tests():
             "127.0.0.1",
             port=port,
             username="alice",
-            password="alice123",
+            password="password",
             known_hosts=None,
             client_keys=None,
         )
@@ -137,7 +137,7 @@ async def run_asyncssh_tests():
 
         # --- 2a) several channels on ONE connection share the session ---
         mux = await asyncssh.connect(
-            "127.0.0.1", port=port, username="mux", password="mux",
+            "127.0.0.1", port=port, username="mux", password="password",
             known_hosts=None, client_keys=None,
         )
         assert (await mux.run("cd /etc")).exit_status == 0
@@ -146,12 +146,12 @@ async def run_asyncssh_tests():
         assert (await mux.run("printenv MUX_VAR")).stdout.strip() == "7"
         shell = await mux.create_process(term_type="xterm", encoding=None)
         out = await read_until(shell.stdout, b"# ")
-        assert b"root@honeypot:/etc# " in out, f"new channel prompt: {out!r}"
+        assert b"root@web01:/etc# " in out, f"new channel prompt: {out!r}"
         shell.stdin.write(b"exit\r")
         await read_until(shell.stdout, b"logout")
         # A different connection is a different session.
         other = await asyncssh.connect(
-            "127.0.0.1", port=port, username="other", password="other",
+            "127.0.0.1", port=port, username="other", password="password",
             known_hosts=None, client_keys=None,
         )
         assert (await other.run("pwd")).stdout.strip() == "/root", "state leaked"
@@ -163,7 +163,7 @@ async def run_asyncssh_tests():
         # --- 2b) like sshd: sessions come and go on one connection, and the
         # 11th simultaneous one is refused ---
         conn4 = await asyncssh.connect(
-            "127.0.0.1", port=port, username="idle", password="idle",
+            "127.0.0.1", port=port, username="idle", password="password",
             known_hosts=None, client_keys=None,
         )
         await asyncio.sleep(2.5)  # authenticated, no session: still up
@@ -185,17 +185,21 @@ async def run_asyncssh_tests():
         conn4.close()
         await asyncio.wait_for(conn4.wait_closed(), 5)
 
-        # --- 3) public-key auth path also logs ---
+        # --- 3) public-key auth is offered, so the key is captured, but never accepted ---
         client_key = asyncssh.generate_private_key("ssh-ed25519")
-        conn3 = await asyncssh.connect(
-            "127.0.0.1",
-            port=port,
-            username="bob",
-            client_keys=[client_key],
-            known_hosts=None,
-        )
-        conn3.close()
-        await asyncio.wait_for(conn3.wait_closed(), 5)
+        try:
+            await asyncssh.connect(
+                "127.0.0.1",
+                port=port,
+                username="bob",
+                client_keys=[client_key],
+                known_hosts=None,
+                preferred_auth=["publickey"],
+            )
+        except asyncssh.PermissionDenied:
+            pass
+        else:
+            raise AssertionError("public-key login was accepted")
 
         # --- 4) events flowed through the shared logging pipeline ---
         events = [
@@ -228,7 +232,7 @@ async def run_asyncssh_tests():
             f"event schema is not the 11-key contract: {sorted(events[0])}"
         )
         assert "pending" not in resp_types, "duplicate 'pending' event logged"
-        # conn1, conn2, mux, other and conn4 authenticate with a password; conn3 with a public key.
+        # conn1, conn2, mux, other and conn4 authenticate with a password; bob's public key is only logged.
         # A client may offer its key more than once, so pubkey_attempt is not
         # pinned to an exact count - only that no "pending" duplicate appears.
         assert actions.count("login_attempt") == 5, actions

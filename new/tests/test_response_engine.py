@@ -68,8 +68,10 @@ print("✓ date works")
 
 
 r = decide_response("ssh", "uuid-123", "ps", {}, fs)
-assert "sshd" in r.content, r.content
-print("✓ ps works")
+lines = r.content.splitlines()
+assert lines[0].split() == ["PID", "TTY", "TIME", "CMD"], r.content
+assert [l.split()[-1] for l in lines[1:]] == ["bash", "ps"], r.content
+print("✓ bare ps lists only this terminal's processes")
 
 
 # `ps aux` / `ps -ef` print the full procps table, not plain `ps`'s four rows.
@@ -87,12 +89,13 @@ print("✓ history works")
 
 
 r = decide_response("ssh", "uuid-123", "ls -la /root", {"args": ["-la", "/root"], "cwd": "/root"}, fs)
-assert ".bash_history" in r.content and "flag.txt" in r.content, r.content
+assert ".bash_history" in r.content and ".bashrc" in r.content, r.content
 print("✓ ls -la shows dotfiles")
 
 
+fs.write_file("/root/report.txt", "q3\n")
 r = decide_response("ssh", "uuid-123", "ls /root", {"args": ["/root"], "cwd": "/root"}, fs)
-assert ".bash_history" not in r.content and "flag.txt" in r.content, r.content
+assert ".bash_history" not in r.content and "report.txt" in r.content, r.content
 print("✓ plain ls hides dotfiles")
 
 

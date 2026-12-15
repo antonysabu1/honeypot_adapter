@@ -68,6 +68,8 @@ class VirtualShellState:
     sshd_pid: int = 0
     shell_pid: int = 0
     pid_cursor: int = 0
+    proc_self_pid: int = 0
+    protocol: str = "ssh"
 
     # Exit status of the previous command, for $?.
     last_status: int = 0
@@ -130,6 +132,8 @@ class VirtualShellState:
             sshd_pid=self.sshd_pid,
             shell_pid=self.shell_pid,
             pid_cursor=self.pid_cursor,
+            proc_self_pid=self.proc_self_pid,
+            protocol=self.protocol,
             last_status=self.last_status,
             hostname=self.hostname,
         )

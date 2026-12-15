@@ -7,14 +7,21 @@ command observes the results of every previous command.
 
 from __future__ import annotations
 
+import hashlib
+import posixpath
 import stat
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from typing import Callable
 
-from shared import persona
+from shared import persona, seed_system
 
 _BOOT = persona.install_time()
 _INO_BASE = 131072
+_MAX_LINK_DEPTH = 8
+_S_IFLNK = 0o120000
+_S_IFCHR = 0o020000
+_S_IFBLK = 0o060000
 
 
 class FilesystemError(Exception):
@@ -34,6 +41,13 @@ class Inode:
     atime: datetime | None = None
     btime: datetime | None = None
     ino: int = 0
+    # Symlink destination (mode is then S_IFLNK), reported size for files whose
+    # real size is not their stub content, device numbers for /dev nodes, and a
+    # generator for files like /proc/uptime whose text changes between reads.
+    target: str | None = None
+    size: int | None = None
+    rdev: tuple[int, int] | None = None
+    producer: Callable[[], str] | None = None
 
 
 # ── User / Group databases ──────────────────────────────────────────────────
@@ -79,7 +93,44 @@ _GROUP_HEADER = (
     "bin:x:2:\n"
     "sys:x:3:\n"
     "adm:x:4:antony\n"
+    "tty:x:5:\n"
+    "disk:x:6:\n"
+    "lp:x:7:\n"
+    "mail:x:8:\n"
+    "news:x:9:\n"
+    "uucp:x:10:\n"
+    "man:x:12:\n"
+    "proxy:x:13:\n"
+    "kmem:x:15:\n"
+    "dialout:x:20:\n"
+    "fax:x:21:\n"
+    "voice:x:22:\n"
+    "cdrom:x:24:antony\n"
+    "floppy:x:25:\n"
+    "tape:x:26:\n"
     "sudo:x:27:antony\n"
+    "audio:x:29:\n"
+    "dip:x:30:antony\n"
+    "www-data:x:33:\n"
+    "backup:x:34:\n"
+    "operator:x:37:\n"
+    "list:x:38:\n"
+    "irc:x:39:\n"
+    "src:x:40:\n"
+    "gnats:x:41:\n"
+    "shadow:x:42:\n"
+    "utmp:x:43:\n"
+    "video:x:44:\n"
+    "sasl:x:45:\n"
+    "plugdev:x:46:antony\n"
+    "staff:x:50:\n"
+    "games:x:60:\n"
+    "users:x:100:\n"
+    "systemd-journal:x:101:\n"
+    "systemd-network:x:102:\n"
+    "systemd-resolve:x:103:\n"
+    "messagebus:x:104:\n"
+    "nogroup:x:65534:\n"
     "antony:x:1000:\n"
 )
 
@@ -338,6 +389,7 @@ class FakeFilesystem:
         self._ino = 0
         self._root = self._make_dir(0o755)
         self._init_tree()
+        seed_system.populate(self)
         self._stamp_tree(self._root, "")
 
     # ── helpers ──────────────────────────────────────────────────────────
@@ -357,12 +409,14 @@ class FakeFilesystem:
                      ino=_INO_BASE + 7 * self._ino)
 
     def _split(self, path: str) -> list[str]:
-        return [p for p in path.split("/") if p]
+        # `.` and `..` are resolved lexically, so `ls ..`, `cat ../x` and
+        # `/etc/../tmp` work and can never climb above the root.
+        return [p for p in posixpath.normpath("/" + path).split("/") if p]
 
-    def _resolve(self, path: str) -> Inode | None:
+    def _resolve(self, path: str, follow: bool = True, _depth: int = 0) -> Inode | None:
         parts = self._split(path)
         node = self._root
-        for p in parts:
+        for i, p in enumerate(parts):
             if not node.is_dir:
                 return None
             if p == "..":
@@ -370,17 +424,25 @@ class FakeFilesystem:
             if p not in node.children:
                 return None
             node = node.children[p]
+            if node.target is not None and (follow or i < len(parts) - 1):
+                if _depth >= _MAX_LINK_DEPTH:
+                    return None
+                base = "/" + "/".join(parts[:i])
+                dest = node.target if node.target.startswith("/") else f"{base}/{node.target}"
+                rest = "/".join(parts[i + 1:])
+                return self._resolve(posixpath.normpath(f"{dest}/{rest}" if rest else dest),
+                                     follow, _depth + 1)
+        if node.producer is not None:
+            node.content = node.producer()
         return node
 
     def _parent(self, path: str) -> tuple[Inode, str] | None:
         parts = self._split(path)
         if not parts:
             return None
-        parent = self._root
-        for p in parts[:-1]:
-            if not parent.is_dir or p not in parent.children:
-                return None
-            parent = parent.children[p]
+        parent = self._resolve("/" + "/".join(parts[:-1]))
+        if parent is None or not parent.is_dir:
+            return None
         return parent, parts[-1]
 
     # ── structural lookups used by the permission policy ────────────────
@@ -401,12 +463,32 @@ class FakeFilesystem:
         """
         chain = [self._root]
         node = self._root
-        for p in self._split(path):
+        for p in self._split(self._canonical(path)):
             if not node.is_dir or p == ".." or p not in node.children:
                 return None
             node = node.children[p]
             chain.append(node)
         return chain
+
+    def _canonical(self, path: str, _depth: int = 0) -> str:
+        """``path`` with every symlink component replaced by where it points."""
+        done: list[str] = []
+        node = self._root
+        parts = self._split(path)
+        for i, p in enumerate(parts):
+            if not node.is_dir or p not in node.children:
+                return "/" + "/".join(done + parts[i:])
+            node = node.children[p]
+            if node.target is not None and _depth < _MAX_LINK_DEPTH:
+                dest = node.target if node.target.startswith("/") else "/" + "/".join(done + [node.target])
+                rest = "/".join(parts[i + 1:])
+                return self._canonical(posixpath.normpath(f"{dest}/{rest}" if rest else dest), _depth + 1)
+            done.append(p)
+        return "/" + "/".join(done)
+
+    def canonical(self, path: str) -> str:
+        """The absolute path with `.`, `..` and every symlink resolved."""
+        return self._canonical(posixpath.normpath("/" + path))
 
     def dirname_of(self, path: str) -> str:
         """Directory part of a path, ``/`` for top-level entries."""
@@ -462,7 +544,8 @@ class FakeFilesystem:
         var = d("var", r)
         www = d("www", var)
         html = d("html", www)
-        f("index.html", html, "<html><body>It works!</body></html>")
+        f("index.html", html, "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\"\n"
+          "<title>Apache2 Ubuntu Default Page: It works</title>\n")
         log = d("log", var)
         f("auth.log", log, persona.auth_log_text())
         f("syslog", log, persona.syslog_text())
@@ -492,46 +575,19 @@ class FakeFilesystem:
         # ── /tmp ──
         tmp = d("tmp", r, mode=0o1777)
         d(".X11-unix", tmp)
-        d("systemd-private-8d3f1a2b-nginx.service-abc", tmp)
-        f("temp_install.log", tmp, "2026-09-08 10:42:13 installer started\n")
+        boot_id = hashlib.md5(persona.hostname().encode()).hexdigest()
+        for unit in ("apache2", "systemd-logind", "systemd-resolved", "systemd-timesyncd"):
+            d(f"systemd-private-{boot_id}-{unit}.service-{persona.jitter(unit, 10**6):06x}", tmp, mode=0o700)
 
-        # ── /bin, /sbin ──
-        bin_d = d("bin", r)
-        for name in (
-            "bash", "cat", "ls", "less", "vi", "vim", "grep", "egrep", "fgrep",
-            "awk", "sed", "head", "tail", "sort", "uniq", "wc", "cut", "find",
-            "file", "touch", "mkdir", "rm", "tee", "dd", "chmod", "chown", "ln",
-            "rmdir", "which", "stat", "strings", "base64", "openssl", "nc", "ncat",
-            "ping", "wget", "curl", "ssh", "scp", "sftp", "kubectl", "ddrescue",
-            "rsync", "rsyncd", "bash-completion", "sshd", "systemd-sysusers",
-            "tmpfiles.d", "busybox",
-        ):
-            f(name, bin_d, f"fake {name} stub\n", mode=0o755)
-
-        sbin_d = d("sbin", r)
-        for name in (
-            "systemctl", "service", "journalctl", "coredumpctl", "ip", "route",
-            "ss", "netstat", "lsof", "ifconfig", "arp", "find", "file", "stat",
-            "mount", "chmod", "chown", "ln", "rmdir", "which", "strings", "base64",
-            "openssl", "nc", "ncat", "ping", "wget", "curl", "ssh", "scp", "sftp",
-            "kubectl", "ddrescue", "rsync", "rsyncd", "bash-completion",
-        ):
-            f(name, sbin_d, f"fake {name} stub\n", mode=0o755)
-
-        # ── remaining top-level dirs ──
-        for name in ("lib", "lib64", "boot", "dev", "opt", "srv", "mnt", "media", "sys"):
-            d(name, r)
         usr = d("usr", r)
-        d("bin", usr)
-        d("lib", usr)
-        d("local", usr)
         run = d("run", r)
         d("sshd", run)
+        d("sys", r)
+        d("dev", r)
+        d("boot", r)
 
         # ── /root ──
         root = d("root", r, mode=0o700)
-        f("flag.txt", root, "flag{you_got_pwned}\n", uid=0, gid=0)
-        f("README", root, "Do not delete this file.\n", uid=0, gid=0)
         f(".bashrc", root,
           "# ~/.bashrc: executed by bash(1) for non-login shells.\n"
           "# If not running interactively, don't do anything\n"
@@ -596,6 +652,42 @@ class FakeFilesystem:
           "AnonPages:       2912440 kB\n"
           "Mapped:           412880 kB\n"
           "Shmem:              8192 kB\n")
+
+    def symlink(self, target: str, path: str) -> bool:
+        """Create ``path`` as a symlink to ``target`` (like ``ln -s target path``)."""
+        node = self._make_file("", mode=_S_IFLNK | 0o777, mtime=_now())
+        node.target = target
+        node.size = len(target)
+        return self._link(path, node)
+
+    def mknod(self, path: str, kind: str, major: int, minor: int, mode: int = 0o666,
+              gid: int = 0) -> bool:
+        """Create a character (``c``) or block (``b``) device node."""
+        node = self._make_file("", mode=(_S_IFCHR if kind == "c" else _S_IFBLK) | mode, gid=gid,
+                              mtime=_now())
+        node.rdev = (major, minor)
+        return self._link(path, node)
+
+    def set_size(self, path: str, size: int) -> None:
+        """Report ``size`` bytes for a stub file (a binary whose body is not stored)."""
+        n = self._resolve(path)
+        if n is not None and not n.is_dir:
+            n.size = size
+
+    def set_producer(self, path: str, producer: Callable[[], str]) -> None:
+        """Make a file's text come from ``producer()`` on every read."""
+        n = self._resolve(path)
+        if n is not None and not n.is_dir:
+            n.producer = producer
+            n.content = producer()
+
+    def remove_tree(self, path: str) -> bool:
+        """Remove a file, link or whole directory tree (a process leaving /proc)."""
+        found = self._parent(path)
+        if found is None or found[1] not in found[0].children:
+            return False
+        del found[0].children[found[1]]
+        return True
 
     def restamp(self, path: str, mtime: datetime | None = None) -> None:
         """Age a file written after construction to look like it has been there."""
@@ -666,11 +758,11 @@ class FakeFilesystem:
         n = self._resolve(path)
         if n is None:
             return f"stat: cannot stat '{path}': No such file or directory"
-        sz = len(n.content.encode()) if not n.is_dir else 4096
+        sz = _size(n)
         mode_str = _fmt_mode(n.mode, n.is_dir)
         uname = self._users.name_by_uid(n.uid) or str(n.uid)
         gname = self._group_name(n.gid) or str(n.gid)
-        kind = "directory" if n.is_dir else ("regular empty file" if sz == 0 else "regular file")
+        kind = _file_kind(n, sz)
         accessed = n.atime or n.mtime
         born = n.btime or n.ctime
         return (
@@ -693,9 +785,10 @@ class FakeFilesystem:
     def _ls_row(self, n: Inode, name: str) -> tuple:
         uname = self._users.name_by_uid(n.uid) or str(n.uid)
         gname = self._group_name(n.gid) or str(n.gid)
-        sz = len(n.content.encode()) if not n.is_dir else 4096
-        return (_fmt_mode(n.mode, n.is_dir), self._nlink(n), uname, gname, sz,
-                _ls_time(n.mtime), name)
+        shown = f"{name} -> {n.target}" if n.target is not None else name
+        size = f"{n.rdev[0]}, {n.rdev[1]}" if n.rdev is not None else _size(n)
+        return (_fmt_mode(n.mode, n.is_dir), self._nlink(n), uname, gname, size,
+                _ls_time(n.mtime), shown)
 
     def ls_long(self, path: str, show_all: bool = False) -> str:
         """`ls -l` of a directory: a block total, then aligned columns."""
@@ -713,12 +806,17 @@ class FakeFilesystem:
         lines = _align([self._ls_row(c, name) for name, c in entries])
         return "\n".join([f"total {total}"] + lines) + "\n"
 
-    def ls_long_single(self, path: str) -> str:
-        n = self._resolve(path)
+    def ls_long_single(self, path: str, shown: str | None = None) -> str:
+        """One `ls -l` line for ``path`` itself, named as the operand was typed."""
+        n = self._resolve(path, follow=False)
         if n is None:
             return f"ls: cannot access '{path}': No such file or directory"
-        name = path.rsplit("/", 1)[-1] or path
-        return _align([self._ls_row(n, name)])[0]
+        return _align([self._ls_row(n, shown if shown is not None else path)])[0]
+
+    def readlink(self, path: str) -> str | None:
+        """Where the symlink at ``path`` points, or None if it is not a symlink."""
+        n = self._resolve(path, follow=False)
+        return n.target if n is not None else None
 
     def _group_name(self, gid: int) -> str | None:
         return self._groups.name_by_gid(gid)
@@ -733,12 +831,14 @@ class FakeFilesystem:
         is never skipped.
         """
         if not parents:
-            return self._link(path, self._make_dir(mode=mode))
+            if self._resolve(path, follow=False) is not None:
+                return False
+            return self._link(path, self._make_dir(mode=mode, mtime=_now()))
         current = ""
         for part in self._split(path):
             current += "/" + part
             if self._resolve(current) is None:
-                self._link(current, self._make_dir(mode=mode))
+                self._link(current, self._make_dir(mode=mode, mtime=_now()))
         return self._resolve(path) is not None
 
     def touch(self, path: str, *, mode: int = 0o644) -> bool:
@@ -807,7 +907,7 @@ class FakeFilesystem:
         if d_inode is not None and d_inode.is_dir:
             dst = dst.rstrip("/") + "/" + src.rsplit("/", 1)[-1]
         return self._link(dst, self._make_file(
-            s.content, mode=s.mode, uid=s.uid, gid=s.gid))
+            s.content, mode=s.mode, uid=s.uid, gid=s.gid, mtime=_now()))
 
     def mv(self, src: str, dst: str) -> bool:
         s = self._resolve(src)
@@ -896,7 +996,8 @@ def _fmt_mode(mode: int, is_dir: bool) -> str:
         "w" if mode & 0o002 else "-",
         _exec_char(mode, 0o001, 0o1000, "t", "T"),
     ]
-    kind = "d" if is_dir else "-" if not (mode & 0o170000 == 0o120000) else "l"
+    kind = "d" if is_dir else {_S_IFLNK: "l", _S_IFCHR: "c", _S_IFBLK: "b",
+                               0o010000: "p", 0o140000: "s"}.get(mode & 0o170000, "-")
     return kind + "".join(bits)
 
 
@@ -909,10 +1010,29 @@ def _ls_key(name: str) -> tuple:
     return (name.lstrip(".").lower(), name)
 
 
+def _size(n: Inode) -> int:
+    if n.size is not None:
+        return n.size
+    return 4096 if n.is_dir else len(n.content.encode())
+
+
+def _file_kind(n: Inode, size: int) -> str:
+    fmt = n.mode & 0o170000
+    if n.is_dir:
+        return "directory"
+    if fmt == _S_IFLNK:
+        return "symbolic link"
+    if fmt == _S_IFCHR:
+        return "character special file"
+    if fmt == _S_IFBLK:
+        return "block special file"
+    return "regular empty file" if size == 0 else "regular file"
+
+
 def _blocks(n: Inode) -> int:
     """1K blocks `ls -s` / `ls -l`'s total counts for an inode (4K allocation)."""
-    size = 4096 if n.is_dir else len(n.content.encode())
-    return 0 if size == 0 else -(-size // 4096) * 4
+    size = _size(n)
+    return 0 if size == 0 or n.target is not None or n.rdev is not None else -(-size // 4096) * 4
 
 
 def _ls_time(t: datetime) -> str:
@@ -936,6 +1056,6 @@ def _align(rows: list[tuple]) -> list[str]:
     w_group = max(len(r[3]) for r in rows)
     w_size = max(len(str(r[4])) for r in rows)
     return [
-        f"{r[0]} {r[1]:>{w_link}} {r[2]:<{w_user}} {r[3]:<{w_group}} {r[4]:>{w_size}} {r[5]} {r[6]}"
+        f"{r[0]} {r[1]:>{w_link}} {r[2]:<{w_user}} {r[3]:<{w_group}} {str(r[4]):>{w_size}} {r[5]} {r[6]}"
         for r in rows
     ]

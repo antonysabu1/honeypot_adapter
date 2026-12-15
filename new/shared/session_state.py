@@ -16,7 +16,7 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime
 
-from shared import persona
+from shared import persona, procmodel
 
 from shared.filesystem import FakeFilesystem
 from shared.shell_state import VirtualShellState
@@ -74,12 +74,12 @@ def _seed_lures(fs: FakeFilesystem, session_id: str) -> None:
         key_hex[i:i+64] for i in range(0, len(key_hex * 4), 64)
     )[:768]
 
-    fs.mkdir("/root/.aws")
+    fs.mkdir("/root/.aws", parents=True)
     fs.write_file("/root/.aws/credentials",
         f"[default]\naws_access_key_id = {fake_key_id}\n"
         f"aws_secret_access_key = {fake_secret}\nregion = us-east-1\n"
     )
-    fs.mkdir("/root/.ssh")
+    fs.mkdir("/root/.ssh", parents=True)
     fs.write_file("/root/.ssh/id_rsa",
         f"-----BEGIN RSA PRIVATE KEY-----\n{ssh_key_body}\n-----END RSA PRIVATE KEY-----\n",
         mode=0o600,
@@ -87,13 +87,13 @@ def _seed_lures(fs: FakeFilesystem, session_id: str) -> None:
     fs.write_file("/root/.ssh/id_rsa.pub",
         f"ssh-rsa AAAA{key_hex[:40]}== root@{domain}\n"
     )
-    fs.mkdir("/var/www/html")
+    fs.mkdir("/var/www/html", parents=True)
     fs.write_file("/var/www/html/config.php",
         f"<?php\n$db_host = 'localhost';\n$db_name = '{company.lower()}_prod';\n"
         f"$db_user = '{users[0]}';\n$db_pass = '{db_pass}';\n"
         f"$db_port = 3306;\n?>\n"
     )
-    fs.mkdir("/etc/mysql")
+    fs.mkdir("/etc/mysql", parents=True)
     fs.write_file("/etc/mysql/my.cnf",
         f"[client]\nuser={users[0]}\npassword={db_pass}\nhost=localhost\n"
     )
@@ -162,6 +162,7 @@ def _new_state(username: str, session_id: str = "") -> SessionState:
         fs=fs,
         shell=VirtualShellState(
             env=env,
+            protocol=protocol,
             login_ip=login_ip,
             login_time=login_time,
             user=username,
@@ -176,6 +177,7 @@ def _new_state(username: str, session_id: str = "") -> SessionState:
         ),
     )
     _record_login(fs, login_ip, login_time, username, state.shell.sshd_pid)
+    procmodel.seed_proc(fs, state.shell)
     return state
 
 

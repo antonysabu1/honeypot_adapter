@@ -42,6 +42,7 @@ def scene():
     fs.users.add("bob", uid=2000, gid=2000)
     fs.groups.add("shared", gid=2050)
     fs.groups.add_user_to_group("bob", "shared")
+    fs.write_file("/root/flag.txt", "flag{fixture}\n")
     # An unwritable root: /etc (755 root) is the classic target.
     fs.write_file("/tmp/rootfile", "root only\n", mode=0o644)
     fs.write_file("/tmp/sharedfile", "group secret\n", mode=0o640)

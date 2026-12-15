@@ -131,7 +131,8 @@ def pid_at(when: datetime) -> int:
 def session_pids(login_time: datetime, seed: str) -> tuple[int, int]:
     """(sshd session PID, login shell PID) for a login at ``login_time``."""
     sshd = pid_at(login_time) + jitter(seed + ":sshd", 5)
-    return sshd, sshd + 1 + jitter(seed + ":bash", 3)
+    # logind starts the user's systemd manager between sshd and the shell.
+    return sshd, sshd + 25 + jitter(seed + ":bash", 60)
 
 
 @dataclass(frozen=True)
@@ -314,6 +315,8 @@ def seed_times(path: str) -> FileTimes:
     elif top == "var" and len(parts) > 1 and parts[1] == "log":
         mtime = _START - timedelta(seconds=j % (3 * 3600))
         birth = _START - timedelta(days=6, seconds=j % 3600)
+    elif name.startswith("ssh_host_") and top == "etc":
+        mtime = birth = _INSTALL + timedelta(seconds=45 + j % 20)
     elif name in _SKEL_DATES and top in ("root", "home"):
         mtime = _SKEL_DATES[name]
     elif top in ("etc", "var", "root", "home", "srv", "mnt", "media"):

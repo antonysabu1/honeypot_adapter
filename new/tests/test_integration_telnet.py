@@ -84,24 +84,24 @@ def main() -> None:
         out = recv_until(sock, b"Password: ")
         assert b"\xff\xfc\x01" not in out, "server refused the echo it offered"
         assert b"admin" in out, f"username was not echoed: {out!r}"
-        sock.sendall(b"\xff\xfa\x18\x01\xff\xf0" + b"secret\r\n")  # IAC SB TTYPE SEND
-        out = recv_until(sock, b"root@honeypot:~# ")
-        assert b"Welcome to Ubuntu 22.04.3 LTS" in out, "missing MOTD after login"
+        sock.sendall(b"\xff\xfa\x18\x01\xff\xf0" + b"password\r\n")  # IAC SB TTYPE SEND
+        out = recv_until(sock, b"root@web01:~# ")
+        assert b"Welcome to Ubuntu 22.04.4 LTS" in out, "missing MOTD after login"
         # The password is typed blind, exactly as on a real login prompt.
-        assert b"secret" not in out, f"password was echoed: {out!r}"
+        assert b"password" not in out, f"password was echoed: {out!r}"
 
         # --- 3) whoami reflects the login user, not hardcoded root ---
         sock.sendall(b"whoami\r\n")
-        out = recv_until(sock, b"root@honeypot:~# ")
+        out = recv_until(sock, b"root@web01:~# ")
         assert b"admin" in out, f"whoami did not return login user: {out!r}"
 
         # --- 4) cd success: prompt must update ---
         sock.sendall(b"cd /tmp\r\n")
-        recv_until(sock, b"root@honeypot:/tmp# ")
+        recv_until(sock, b"root@web01:/tmp# ")
 
         # --- 5) cd failure: error + prompt unchanged ---
         sock.sendall(b"cd /nonexistent\r\n")
-        out = recv_until(sock, b"root@honeypot:/tmp# ")
+        out = recv_until(sock, b"root@web01:/tmp# ")
         assert b"No such file or directory" in out, f"missing cd error: {out!r}"
 
         # --- 6) unknown command -> command not found ---
@@ -111,7 +111,7 @@ def main() -> None:
 
         # --- 7) known command after cd ---
         sock.sendall(b"cat /etc/hosts\r\n")
-        out = recv_until(sock, b"root@honeypot:/tmp# ")
+        out = recv_until(sock, b"root@web01:/tmp# ")
         assert b"127.0.0.1 localhost" in out, f"bad cat output: {out!r}"
         assert b"127.0.1.1 web01" in out
 
@@ -184,13 +184,13 @@ def main() -> None:
             time.sleep(0.2)  # force the NUL into a separate segment
             sock3.sendall(b"\x00")
             recv_until(sock3, b"Password: ")
-            sock3.sendall(b"hunter2\r\x00")
-            recv_until(sock3, b"root@honeypot:~# ")
+            sock3.sendall(b"password\r\x00")
+            recv_until(sock3, b"root@web01:~# ")
             sock3.sendall(b"whoami\r\x00")
-            out = recv_until(sock3, b"root@honeypot:~# ")
+            out = recv_until(sock3, b"root@web01:~# ")
             assert b"carol" in out, f"whoami after CR NUL login: {out!r}"
             sock3.sendall(b"id\n")  # a bare LF (netcat-style) ends a line too
-            out = recv_until(sock3, b"root@honeypot:~# ")
+            out = recv_until(sock3, b"root@web01:~# ")
             assert b"uid=" in out, f"bare LF line not answered: {out!r}"
         finally:
             sock3.close()
@@ -208,11 +208,11 @@ def main() -> None:
                 break
             time.sleep(0.05)
         assert len(carol) == 1, f"CR NUL login not logged once: {carol}"
-        assert carol[0]["parameters"]["password"] == "hunter2", (
+        assert carol[0]["parameters"]["password"] == "password", (
             f"password garbled by CR NUL: {carol[0]['parameters']}"
         )
         session = [e for e in events if e["session_id"] == carol[0]["session_id"]]
-        assert "hunter2" not in [e["action"] for e in session], (
+        assert "password" not in [e["action"] for e in session], (
             "password was run as a shell command"
         )
         assert [e["action"] for e in session].count("whoami") == 1

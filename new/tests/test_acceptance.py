@@ -205,7 +205,7 @@ print("\n=== Test 17: ls -la /root shows permissions ===")
 fs = FakeFilesystem()
 out = run("ls -la /root", fs=fs)[0]
 check("ls -la /root shows 'total'", out.startswith("total"), "True")
-check("ls -la /root shows flag.txt", "flag.txt" in out, "True")
+check("ls -la /root shows .bashrc", ".bashrc" in out, "True")
 check("ls -la /root shows root ownership", "root" in out, "True")
 
 

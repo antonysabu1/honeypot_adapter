@@ -22,7 +22,7 @@ print("✓ multiple file operands are all listed, in the order given")
 
 r = run("ls /bin/b*")
 assert r.status == "0"
-for name in ("bash", "base64", "bash-completion", "busybox"):
+for name in ("bash", "base64", "basename", "busybox"):
     assert name in r.content, r.content
 print("✓ a glob that expands to several files shows all of them")
 

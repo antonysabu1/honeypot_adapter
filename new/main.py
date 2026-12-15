@@ -56,6 +56,10 @@ async def run_listeners():
 
 
 if __name__ == "__main__":
+    # Build one filesystem now so the first attacker does not pay for loading
+    # the host keys the fake /etc/ssh is made from.
+    from shared.filesystem import FakeFilesystem
+    FakeFilesystem()
     print("=" * 50)
     print("Starting honeypot")
     print(f"  SSH    -> port {_SSH_PORT} (asyncssh)")

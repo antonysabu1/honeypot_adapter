@@ -1,7 +1,9 @@
 import ast
 import fnmatch
+import hashlib
 import operator
 import os
+import posixpath
 import random
 import re
 
@@ -10,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from shared.filesystem import FakeFilesystem, UserDatabase, GroupDatabase, valid_name
-from shared import persona
+from shared import persona, procmodel
 from shared.config import get
 from shared.connection_manager import _check_session_command_limit, _increment_session_command_count
 from shared.permissions import (
@@ -98,30 +100,39 @@ def _denied(message: str, status: str = "1") -> ResponsePlan:
     """
     return ResponsePlan("command_not_found", message, status)
 
-def _ls_one(ctx: _Ctx, path: str, show_all: bool, long_fmt: bool) -> ResponsePlan:
-    """`ls` for exactly one resolved path -- the original, single-operand
-    behavior, unchanged. Multi-operand `ls` (_cmd_ls) builds on this same
-    logic per-operand instead of duplicating it."""
-    if not ctx.fs.exists(path):
+def _ls_one(ctx: _Ctx, path: str, show_all: bool, long_fmt: bool,
+            shown: str | None = None, dir_only: bool = False) -> ResponsePlan:
+    """`ls` for exactly one resolved path. ``shown`` is the operand as typed
+    (ls prints it back verbatim); multi-operand `ls` (_cmd_ls) builds on this
+    same logic per operand instead of duplicating it."""
+    shown = shown if shown is not None else path
+    if not ctx.fs.exists(path) and ctx.fs.readlink(path) is None:
         return ResponsePlan('command_not_found',
-                            f"ls: cannot access '{path}': No such file or directory\n", '2')
+                            f"ls: cannot access '{shown}': No such file or directory\n", '2')
     # Access is decided by shared.permissions (root bypasses); listing a
     # directory additionally needs R on the directory itself.
     if not traverse(ctx.fs, path, ctx.identity):
         return ResponsePlan('command_not_found',
-                            f"ls: cannot access '{path}': Permission denied\n", '2')
+                            f"ls: cannot access '{shown}': Permission denied\n", '2')
+    # `ls -d`, and `ls -l` on a symlink, describe the entry itself.
+    if dir_only or (long_fmt and ctx.fs.readlink(path) is not None):
+        if long_fmt:
+            return ResponsePlan('directory_listing', ctx.fs.ls_long_single(path, shown) + '\n', '0')
+        return ResponsePlan('directory_listing', shown + '\n', '0')
     if not ctx.fs.is_file(path) and not can_list_dir(ctx.fs, path, ctx.identity):
         return ResponsePlan('command_not_found',
-                            f"ls: cannot open directory '{path}': Permission denied\n", '2')
+                            f"ls: cannot open directory '{shown}': Permission denied\n", '2')
     if ctx.fs.is_file(path):
         if long_fmt:
-            return ResponsePlan('directory_listing', ctx.fs.ls_long_single(path) + '\n', '0')
-        return ResponsePlan('directory_listing', path + '\n', '0')
+            return ResponsePlan('directory_listing', ctx.fs.ls_long_single(path, shown) + '\n', '0')
+        return ResponsePlan('directory_listing', shown + '\n', '0')
     if long_fmt:
         return ResponsePlan('directory_listing', ctx.fs.ls_long(path, show_all), '0')
     contents = ctx.fs.ls(path) or []
     if not show_all:
         contents = [c for c in contents if not c.startswith('.')]
+    else:
+        contents = ['.', '..'] + contents
     content_str = '\n'.join(contents) if contents else ''
     return ResponsePlan('directory_listing', content_str, '0')
 
@@ -130,13 +141,15 @@ def _cmd_ls(ctx: _Ctx) -> ResponsePlan | None:
     # exact base, so lscpu/lsblk/lsof fall through to their own handlers
     if ctx.base == 'ls':
         path_args = [a for a in ctx.args if not a.startswith('-')]
-        flags = ''.join(a[1:] for a in ctx.args if a.startswith('-') and len(a) > 1)
-        show_all = 'a' in flags
+        flags = ''.join(a[1:] for a in ctx.args if a.startswith('-') and len(a) > 1 and not a.startswith('--'))
+        show_all = 'a' in flags or 'A' in flags
         long_fmt = 'l' in flags
+        dir_only = 'd' in flags
 
         if len(path_args) <= 1:
+            original = path_args[0] if path_args else '.'
             path = _resolve_path(path_args[0], ctx.cwd) if path_args else ctx.cwd
-            return _ls_one(ctx, path, show_all, long_fmt)
+            return _ls_one(ctx, path, show_all, long_fmt, original if path_args else None, dir_only)
 
         # Multiple operands (common once glob expansion can turn `ls
         # /bin/b*` into several real matches): real bash lists plain
@@ -148,12 +161,12 @@ def _cmd_ls(ctx: _Ctx) -> ResponsePlan | None:
         any_error = False
         for original in path_args:
             path = _resolve_path(original, ctx.cwd)
-            plan = _ls_one(ctx, path, show_all, long_fmt)
+            plan = _ls_one(ctx, path, show_all, long_fmt, original, dir_only)
             if plan.response_type == 'command_not_found':
                 file_lines.append(plan.content.rstrip('\n'))
                 any_error = True
                 continue
-            if ctx.fs.is_file(path):
+            if dir_only or ctx.fs.is_file(path) or (long_fmt and ctx.fs.readlink(path) is not None):
                 file_lines.append(plan.content.rstrip('\n'))
                 continue
             body = plan.content.rstrip('\n')
@@ -335,46 +348,44 @@ def _cmd_date(ctx: _Ctx) -> ResponsePlan | None:
         return ResponsePlan('command_output', _fake_date(), '0')
     return None
 
-_PS_TABLE = (
-    # user, pid, ppid, %cpu, %mem, vsz, rss, tty, stat, start, time, cmd
-    ("root", 1, 0, "0.0", "0.4", 168404, 13164, "?", "Ss", "Sep07", "0:03", "/sbin/init", "/sbin/init splash"),
-    ("root", 2, 0, "0.0", "0.0", 0, 0, "?", "S", "Sep07", "0:00", "[kthreadd]", "[kthreadd]"),
-    ("root", 354, 1, "0.0", "0.9", 52184, 36512, "?", "S<s", "Sep07", "0:01", "/lib/systemd/systemd-journald", "/lib/systemd/systemd-journald"),
-    ("root", 392, 1, "0.0", "0.2", 25268, 6012, "?", "Ss", "Sep07", "0:00", "/lib/systemd/systemd-udevd", "/lib/systemd/systemd-udevd"),
-    ("systemd+", 561, 1, "0.0", "0.3", 89364, 6204, "?", "Ssl", "Sep07", "0:00", "/lib/systemd/systemd-timesyncd", "/lib/systemd/systemd-timesyncd"),
-    ("root", 603, 1, "0.0", "0.1", 8540, 2764, "?", "Ss", "Sep07", "0:00", "/usr/sbin/cron", "/usr/sbin/cron -f -P"),
-    ("syslog", 612, 1, "0.0", "0.2", 222404, 5004, "?", "Ssl", "Sep07", "0:00", "/usr/sbin/rsyslogd", "/usr/sbin/rsyslogd -n -iNONE"),
-    ("root", 640, 1, "0.0", "0.3", 15432, 7368, "?", "Ss", "Sep07", "0:00", "/lib/systemd/systemd-logind", "/lib/systemd/systemd-logind"),
-    ("root", 782, 1, "0.0", "0.3", 15424, 6920, "?", "Ss", "Sep07", "0:00", "sshd:", "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups"),
-    ("root", 812, 782, "0.0", "0.4", 17036, 8512, "?", "Ss", "10:42", "0:00", "sshd:", "sshd: root@pts/0"),
-    ("root", 813, 812, "0.0", "0.1", 8276, 5124, "pts/0", "Ss", "10:42", "0:00", "-bash", "-bash"),
-)
+_PS_COLUMNS = {
+    "pid": ("PID", lambda p: str(p.pid), ">"), "ppid": ("PPID", lambda p: str(p.ppid), ">"),
+    "uid": ("UID", lambda p: str(p.uid), ">"), "user": ("USER", lambda p: p.user, "<"),
+    "comm": ("COMMAND", lambda p: p.comm, "<"), "cmd": ("CMD", lambda p: p.cmdline, "<"),
+    "args": ("COMMAND", lambda p: p.cmdline, "<"), "tty": ("TT", lambda p: p.tty, "<"),
+    "stat": ("STAT", lambda p: p.stat, "<"), "%cpu": ("%CPU", lambda p: "0.0", ">"),
+    "%mem": ("%MEM", lambda p: f"{100 * p.rss_kb / 8166116:.1f}", ">"),
+    "vsz": ("VSZ", lambda p: str(p.vsz_kb), ">"), "rss": ("RSS", lambda p: str(p.rss_kb), ">"),
+    "time": ("TIME", lambda p: f"{p.cpu_seconds // 3600:02d}:{p.cpu_seconds % 3600 // 60:02d}:{p.cpu_seconds % 60:02d}", ">"),
+}
 
 
-def _ps_table(args: list[str]) -> str | None:
-    """`ps aux` / `ps -ef` / `ps -e` as a real procps prints them, else None."""
-    flags = "".join(a.lstrip("-") for a in args if not a.startswith("--"))
-    if "aux" in flags or "au" in flags and "x" in flags:
-        lines = ["USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND"]
-        for u, pid, _ppid, cpu, mem, vsz, rss, tty, stat, start, t, _c, cmd in _PS_TABLE:
-            lines.append(f"{u:<8} {pid:>7} {cpu:>4} {mem:>4} {vsz:>6} {rss:>5} {tty:<8} {stat:<4} {start:>5} {t:>6} {cmd}")
-        lines.append(f"root     {_PS_TABLE[-1][1] + 1:>7}  0.0  0.1  10072  3352 pts/0    R+   10:44   0:00 ps {' '.join(args)}")
-        return "\n".join(lines)
-    if "e" in flags and "f" in flags:
-        lines = ["UID          PID    PPID  C STIME TTY          TIME CMD"]
-        for u, pid, ppid, _c, _m, _v, _r, tty, _s, start, t, _cmd, full in _PS_TABLE:
-            lines.append(f"{u:<8} {pid:>7} {ppid:>7}  0 {start:>5} {tty:<8} 00:00:{t.split(':')[1]} {full}")
-        lines.append(f"root     {_PS_TABLE[-1][1] + 1:>7} {_PS_TABLE[-1][1]:>7}  0 10:44 pts/0    00:00:00 ps {' '.join(args)}")
-        return "\n".join(lines)
-    return None
+def _ps_output(ctx: _Ctx) -> str:
+    st = ctx.shell_state
+    me = procmodel.command_process(st, ['ps'] + list(ctx.args), st.spawn_pid())
+    everything = procmodel.all_processes(st, me)
+    mine = [p for p in everything if p.pid in (st.shell_pid, me.pid)]
+    flags = "".join(a.lstrip("-") for a in ctx.args if not a.startswith("--") and not a[1:].startswith(("o", "p")))
+    custom = next((ctx.args[i + 1] for i, a in enumerate(ctx.args[:-1]) if a in ("-o", "-eo", "o")), None)
+    wide = "e" in flags or "A" in flags or ("a" in flags and "x" in flags) or "x" in flags
+    rows = everything if wide else mine
+    if custom:
+        cols = [c.strip().lower() for c in custom.split(",") if c.strip()]
+        if all(c in _PS_COLUMNS for c in cols):
+            header = [] if "--no-headers" in ctx.args else [
+                " ".join(f"{_PS_COLUMNS[c][0]:{_PS_COLUMNS[c][2]}{max(len(_PS_COLUMNS[c][0]), 7 if _PS_COLUMNS[c][2] == '>' else 0)}}" for c in cols).rstrip()]
+            body = [" ".join(f"{_PS_COLUMNS[c][1](p):{_PS_COLUMNS[c][2]}{max(len(_PS_COLUMNS[c][0]), 7 if _PS_COLUMNS[c][2] == '>' else 0)}}" for c in cols).rstrip() for p in rows]
+            return "\n".join(header + body)
+    if "u" in flags:
+        return procmodel.ps_aux(rows)
+    if "f" in flags or "F" in flags:
+        return procmodel.ps_ef(rows)
+    return procmodel.ps_e(rows) if wide else procmodel.ps_short(rows)
 
 
 def _cmd_ps(ctx: _Ctx) -> ResponsePlan | None:
-    if ctx.base == 'ps':
-        table = _ps_table(ctx.args or [])
-        if table is not None:
-            return ResponsePlan('command_output', table, '0')
-        return ResponsePlan('command_output', 'PID TTY          TIME CMD\n    1 ?        00:00:01 systemd\n  782 ?        00:00:00 sshd\n  812 ?        00:00:00 sshd: root@pts/0\n  813 pts/0    00:00:00 bash', '0')
+    if ctx.base == 'ps' and ctx.shell_state is not None:
+        return ResponsePlan('command_output', _ps_output(ctx), '0')
     return None
 
 def _cmd_df(ctx: _Ctx) -> ResponsePlan | None:
@@ -1050,19 +1061,61 @@ def _cmd_find(ctx: _Ctx) -> ResponsePlan | None:
         return ResponsePlan('command_output', '\n'.join(results) + '\n', '0')
     return None
 
+def _describe_file(fs: FakeFilesystem, path: str) -> str:
+    """What `file(1)` prints after the colon for one path."""
+    link = fs.readlink(path)
+    if link is not None:
+        return f"symbolic link to {link}"
+    node = fs.resolve(path)
+    if node is None:
+        return f"cannot open `{path}' (No such file or directory)"
+    if node.is_dir:
+        return "directory"
+    if node.rdev is not None:
+        kind = "character" if (node.mode & 0o170000) == 0o020000 else "block"
+        return f"{kind} special ({node.rdev[0]}/{node.rdev[1]})"
+    text = node.content
+    if node.size == 0 or (not text and node.size is None):
+        return "empty"
+    if text.startswith("\x7fELF"):
+        build_id = hashlib.sha1(path.encode()).hexdigest()
+        return ("ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), dynamically linked, "
+                f"interpreter /lib64/ld-linux-x86-64.so.2, BuildID[sha1]={build_id}, "
+                "for GNU/Linux 3.2.0, stripped")
+    if text.startswith("#!"):
+        shebang = text.splitlines()[0]
+        if "bash" in shebang:
+            return "Bourne-Again shell script, ASCII text executable"
+        if "python" in shebang:
+            return "Python script, ASCII text executable"
+        if "perl" in shebang:
+            return "Perl script text executable"
+        return "POSIX shell script, ASCII text executable"
+    return "ASCII text" if text.isascii() else "Unicode text, UTF-8 text"
+
+
 def _cmd_file(ctx: _Ctx) -> ResponsePlan | None:
-    if ctx.base == 'file':
-        p = _file_operand(ctx.args, ctx.cwd)
-        if p is None:
-            return ResponsePlan('command_not_found', 'file: missing operand\n', '127')
+    if ctx.base != 'file':
+        return None
+    operands = [a for a in ctx.args if not a.startswith('-')]
+    if not operands:
+        return ResponsePlan('command_output',
+                            "Usage: file [-bcCdEhikLlNnprsSvzZ0] [--apple] [--extension] [--mime-encoding]\n"
+                            "            [--mime-type] [-e testname] [-F separator] [-f namefile]\n"
+                            "            [-m magicfiles] [-P name=value] file ...\n"
+                            "       file -C [-m magicfiles]\n"
+                            "       file [--help]\n", '1')
+    brief = any(a == '-b' or (a.startswith('-') and not a.startswith('--') and 'b' in a) for a in ctx.args)
+    lines = []
+    for operand in operands:
+        p = _resolve_path(operand, ctx.cwd)
         # Policy before lookup: refuse before resolving the inode's metadata.
         if ctx.fs.exists(p) and not traverse(ctx.fs, p, ctx.identity):
-            return _denied(f'{p}: Permission denied\n')
-        node = ctx.fs._resolve(p)
-        if isinstance(node, dict):
-            return ResponsePlan('command_output', f'{p}: directory\n', '0')
-        return ResponsePlan('command_output', f'{p}: ELF 64-bit LSB executable, x86-64, version 1 (SYSV), statically linked, for GNU/Linux 3.2.0, not stripped\n', '0')
-    return None
+            lines.append(f"{operand}: cannot open `{operand}' (Permission denied)")
+            continue
+        what = _describe_file(ctx.fs, p).replace(p, operand)
+        lines.append(what if brief else f"{operand}: {what}")
+    return ResponsePlan('command_output', "\n".join(lines) + "\n", '0')
 
 def _cmd_stat(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'stat':
@@ -1264,9 +1317,30 @@ def _cmd_rmdir(ctx: _Ctx) -> ResponsePlan | None:
 
 def _cmd_realpath(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'realpath':
-        p = ctx.args[0] if ctx.args else '.'
-        return ResponsePlan('command_output', os.path.normpath(p) + '\n', '0')
+        operands = [a for a in ctx.args if not a.startswith('-')] or ['.']
+        lines = []
+        for operand in operands:
+            lines.append(ctx.fs.canonical(_resolve_path(operand, ctx.cwd)))
+        return ResponsePlan('command_output', "\n".join(lines) + "\n", '0')
     return None
+
+def _cmd_readlink(ctx: _Ctx) -> ResponsePlan | None:
+    if ctx.base != 'readlink':
+        return None
+    flags = ''.join(a[1:] for a in ctx.args if a.startswith('-') and not a.startswith('--'))
+    operands = [a for a in ctx.args if not a.startswith('-')]
+    if not operands:
+        return ResponsePlan('command_output',
+                            "readlink: missing operand\nTry 'readlink --help' for more information.\n", '1')
+    path = _resolve_path(operands[0], ctx.cwd)
+    if any(f in flags for f in 'fem'):
+        if 'f' in flags and not ctx.fs.exists(posixpath.dirname(path) or '/'):
+            return ResponsePlan('command_output', '', '1')
+        return ResponsePlan('command_output', ctx.fs.canonical(path) + "\n", '0')
+    target = ctx.fs.readlink(path)
+    if target is None:
+        return ResponsePlan('command_output', '', '1')
+    return ResponsePlan('command_output', target + "\n", '0')
 
 def _cmd_type(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'type':
@@ -2085,6 +2159,7 @@ _ROUTES: tuple = (
     _cmd_stat,
     _cmd_mount,
     _cmd_realpath,
+    _cmd_readlink,
     _cmd_type,
     _cmd_which,
     _cmd_strings,
@@ -2227,6 +2302,8 @@ def _decide_command_impl(
     # coming from their normal sources, unchanged, for every ordinary
     # command line.
     _special = _special_params(shell_state)
+    if "/proc" in _cmd_subst:
+        procmodel.prepare_command(fs, shell_state, shell_tokenize(_cmd_subst))
     _after_assign = _consume_assignments(_base_tokens, shell_state.env, _special) if _base_tokens else []
     _args_param = parameters.get('args')
     if len(_after_assign) != len(_base_tokens) or _had_subst or _args_param is None:
