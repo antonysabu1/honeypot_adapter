@@ -49,7 +49,7 @@ def check_chained(line, expected, label=""):
 
 
 UID = "uid=0(root) gid=0(root) groups=0(root)"
-UNAME = ("Linux honeypot 5.15.0-105-generic #115-Ubuntu SMP Mon Apr 15 "
+UNAME = ("Linux web01 5.15.0-105-generic #115-Ubuntu SMP Mon Apr 15 "
          "09:52:04 UTC 2024 x86_64 x86_64 x86_64 GNU/Linux")
 
 # --- `;` runs every segment and yields the last status ---------------------

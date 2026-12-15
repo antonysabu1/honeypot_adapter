@@ -11,6 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Dict, FrozenSet, Optional
 
+from shared import persona
+
 
 DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
@@ -56,7 +58,7 @@ class VirtualShellState:
     umask: str = "022"
 
     # Hostname, as configured in persona
-    hostname: str = "honeypot"
+    hostname: str = field(default_factory=lambda: persona.hostname())
 
     def __post_init__(self) -> None:
         """Validate invariants after object creation."""

@@ -113,7 +113,7 @@ def main() -> None:
         sock.sendall(b"cat /etc/hosts\r\n")
         out = recv_until(sock, b"root@honeypot:/tmp# ")
         assert b"127.0.0.1 localhost" in out, f"bad cat output: {out!r}"
-        assert b"127.0.1.1 honeypot" in out
+        assert b"127.0.1.1 web01" in out
 
         # --- 8) exit -> logout + server closes the connection ---
         sock.sendall(b"exit\r\n")

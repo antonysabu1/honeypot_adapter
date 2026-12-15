@@ -39,10 +39,10 @@ def cd_or_root(params):
 
 ok = True
 ok &= check("ssh", "hostname", {"args": ["-f"], "cwd": ROOT}, "hostname",
-                "honeypot", "command_output"
+                "web01", "command_output"
 )
 ok &= check("telnet", "uname", {"args": ["-a"], "cwd": ROOT}, "uname -a (telnet)",
-                "Linux honeypot 5.15.0-105-generic", "command_output"
+                "Linux web01 5.15.0-105-generic", "command_output"
 )
 ok &= check("ssh", "whoami", {"args": [], "cwd": ROOT}, "whoami",
                 "root", "command_output"
@@ -165,10 +165,10 @@ ok &= check("ssh", "strings /bin/ls", {"args": ["/bin/ls"], "cwd": ROOT},
                 "strings /bin/ls", "ELF", "command_output"
 )
 ok &= check("ssh", "base64 /etc/hostname", {"args": ["/etc/hostname"], "cwd": ROOT},
-                "base64 /etc/hostname", "aG9uZXlwb3QK", "command_output"
+                "base64 /etc/hostname", "d2ViMDEK", "command_output"
 )
-ok &= check("ssh", "echo aG9uZXlwb3QK | base64 -d", {"cwd": ROOT},
-                "echo ... | base64 -d", "honeypot", "command_output"
+ok &= check("ssh", "echo d2ViMDEK | base64 -d", {"cwd": ROOT},
+                "echo ... | base64 -d", "web01", "command_output"
 )
 ok &= check("ssh", "openssl rand -hex 4", {"args": ["rand", "-hex", "4"], "cwd": ROOT},
             "openssl", "a1b2c3d4e5f60718", "command_output")

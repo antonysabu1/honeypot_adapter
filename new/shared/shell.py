@@ -10,22 +10,23 @@ import os
 import shlex
 from dataclasses import dataclass
 
+from shared import persona
 from shared.permissions import X, check
 
 LOGIN_BANNER = "\r\nWelcome to Ubuntu 22.04 LTS\r\n\r\n"
 
 POST_LOGIN_BANNER = (
-    "\r\nWelcome to Ubuntu 22.04.3 LTS (GNU/Linux 5.15.0-105-generic x86_64)\r\n"
+    f"\r\nWelcome to {persona.OS_PRETTY} (GNU/Linux {persona.KERNEL_RELEASE} {persona.MACHINE})\r\n"
     "\r\n"
     " * Documentation:  https://help.ubuntu.com\r\n"
     " * Management:     https://landscape.canonical.com\r\n"
-    " * Support:        https://ubuntu.com/advantage\r\n"
+    " * Support:        https://ubuntu.com/pro\r\n"
     "\r\n"
     "Last login: Mon Sep  8 10:42:13 2026 from 192.168.1.100\r\n"
     "\r\n"
 )
 
-PROMPT_TEMPLATE = "root@honeypot:{path}# "
+PROMPT_TEMPLATE = "root@" + persona.hostname() + ":{path}# "
 
 
 def shorten_path(path: str) -> str:

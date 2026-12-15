@@ -47,7 +47,7 @@ print("✓ bare * does not match dotfiles")
 
 # An argument with no glob characters at all is passed through untouched.
 r = run("cat /etc/hostname")
-assert r.status == "0" and "honeypot" in r.content
+assert r.status == "0" and "web01" in r.content
 print("✓ non-glob arguments are unaffected")
 
 print("All glob-expansion tests passed.")

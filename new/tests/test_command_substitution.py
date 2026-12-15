@@ -34,7 +34,7 @@ print("✓ backticks work too")
 # and would split it apart at the space before substitution ever saw the
 # whole thing. Substitution must run on the raw line, before tokenizing.
 r = run("echo $(cat /etc/hostname)")
-assert r.content == "honeypot", r.content
+assert r.content == "web01", r.content
 print("✓ a multi-word inner command isn't torn apart by tokenizing first")
 
 # Nesting: $(echo $(whoami)).
@@ -50,7 +50,7 @@ print("✓ $(...) sees variables set earlier in the session")
 
 # Can appear embedded inside a path, not just as a whole argument.
 r = run("cat /etc/$(echo hostname)")
-assert r.content.strip() == "honeypot", r.content
+assert r.content.strip() == "web01", r.content
 print("✓ $(...) works embedded inside a larger argument, not just standalone")
 
 # Command substitution is a subshell in real bash: a `cd` or assignment

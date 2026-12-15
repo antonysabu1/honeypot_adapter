@@ -121,7 +121,7 @@ async def run_asyncssh_tests():
         assert result.stdout.endswith("\n"), f"exec output lacks a newline: {result.stdout!r}"
 
         result2 = await conn2.run("uname -a")
-        assert "Linux honeypot 5.15.0" in result2.stdout, f"exec uname: {result2.stdout!r}"
+        assert "Linux web01 5.15.0" in result2.stdout, f"exec uname: {result2.stdout!r}"
 
         result3 = await conn2.run("hacked")
         assert "command not found" in result3.stdout, f"exec unknown: {result3.stdout!r}"

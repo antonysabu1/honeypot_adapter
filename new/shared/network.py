@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from ipaddress import IPv4Address, IPv4Network
 from typing import Dict, FrozenSet, Optional, Set
 
+from shared import persona
+
 # ── Virtual interface ──────────────────────────────────────────────────────
 
 @dataclass
@@ -177,7 +179,7 @@ def _boot_virtual_network() -> VirtualNetwork:
     # Default DNS
     dns = VirtualDNS(
         nameservers=frozenset({"8.8.8.8", "8.8.4.4"}),
-        search_domains=frozenset({"example.com"}),
+        search_domains=frozenset({persona.domain()}),
     )
 
     return VirtualNetwork(
@@ -185,6 +187,6 @@ def _boot_virtual_network() -> VirtualNetwork:
         routes=routes,
         neighbors=neighbors,
         dns=dns,
-        hostname="honeypot",
-        domain="example.com",
+        hostname=persona.hostname(),
+        domain=persona.domain(),
     )

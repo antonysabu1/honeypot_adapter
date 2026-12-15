@@ -11,6 +11,8 @@ import stat
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+from shared import persona
+
 _BOOT = datetime(2026, 9, 8, 10, 42, 13, tzinfo=timezone.utc)
 
 
@@ -425,14 +427,20 @@ class FakeFilesystem:
         f("passwd", etc, self._users.passwd_text(), mode=0o644)
         f("shadow", etc, _SHADOW_HEADER, mode=0o640)
         f("group", etc, self._groups.group_text(), mode=0o644)
-        f("hostname", etc, "honeypot\n")
-        f("hosts", etc, "127.0.0.1 localhost\n127.0.1.1 honeypot\n")
+        host = persona.hostname()
+        f("hostname", etc, f"{host}\n")
+        f("hosts", etc, f"127.0.0.1 localhost\n127.0.1.1 {host}\n")
         f("machine-id", etc, "3f2504e04f8911d39a0c0305e82c3301\n")
-        f("issue", etc, "Ubuntu 22.04.3 LTS \\n \\l\n\n")
+        f("issue", etc, f"{persona.OS_PRETTY} \\n \\l\n\n")
         f("os-release", etc,
-          'PRETTY_NAME="Ubuntu 22.04.3 LTS"\nNAME="Ubuntu"\n'
-          'VERSION_ID="22.0"\nVERSION="22.04.3 LTS (Jammy Jellyfish)"\n'
-          "VERSION_CODENAME=jammy\nID=ubuntu\nID_LIKE=debian\n")
+          f'PRETTY_NAME="{persona.OS_PRETTY}"\nNAME="Ubuntu"\n'
+          f'VERSION_ID="22.04"\nVERSION="{persona.OS_VERSION} (Jammy Jellyfish)"\n'
+          "VERSION_CODENAME=jammy\nID=ubuntu\nID_LIKE=debian\n"
+          'HOME_URL="https://www.ubuntu.com/"\n'
+          'SUPPORT_URL="https://help.ubuntu.com/"\n'
+          'BUG_REPORT_URL="https://bugs.launchpad.net/ubuntu/"\n'
+          'PRIVACY_POLICY_URL="https://www.ubuntu.com/legal/terms-and-policies/privacy-policy"\n'
+          "UBUNTU_CODENAME=jammy\n")
         ssh = d("ssh", etc)
         f("sshd_config", ssh,
           "#Port 22\nPermitRootLogin yes\nPasswordAuthentication yes\n"
@@ -450,13 +458,13 @@ class FakeFilesystem:
         f("index.html", html, "<html><body>It works!</body></html>")
         log = d("log", var)
         f("auth.log", log,
-          "Sep  8 10:42:13 honeypot sshd[1234]: Accepted password for root "
+          f"Sep  8 10:42:13 {host} sshd[1234]: Accepted password for root "
           "from 192.168.1.100 port 51234 ssh2\n"
-          "Sep  8 10:47:55 honeypot sshd[1402]: Failed password for invalid "
+          f"Sep  8 10:47:55 {host} sshd[1402]: Failed password for invalid "
           "user admin from 10.0.0.7 port 44112 ssh2\n")
         f("syslog", log,
-          "Sep  8 10:42:11 honeypot systemd[1]: Started SSH Socket.\n"
-          "Sep  8 10:42:13 honeypot systemd[1]: Started OpenSSH Server Daemon.\n")
+          f"Sep  8 10:42:11 {host} systemd[1]: Started SSH Socket.\n"
+          f"Sep  8 10:42:13 {host} systemd[1]: Started OpenSSH Server Daemon.\n")
         f("dmesg", log,
           "Linux version 5.15.0-105-generic (buildd@lcy02-amd64-106) "
           "(gcc (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0)\n")
@@ -536,7 +544,7 @@ class FakeFilesystem:
           uid=0, gid=0)
         ssh_r = d(".ssh", root, mode=0o700, uid=0, gid=0)
         f("authorized_keys", ssh_r,
-          "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7FakeHoneypotKeyOnly root@honeypot\n",
+          f"ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7FakeHoneypotKeyOnly root@{host}\n",
           mode=0o600, uid=0, gid=0)
 
         proc = d("proc", r)

@@ -1,14 +1,5 @@
 # Persona / system identity configuration
 hostname: web01
-os: "Ubuntu 22.04.3 LTS"
-os_release: |
-  PRETTY_NAME="Ubuntu 22.04.3 LTS"
-  NAME="Ubuntu"
-  VERSION_ID="22.04"
-  VERSION="22.04.3 LTS (Jammy Jellyfish)"
-  VERSION_CODENAME=jammy
-  ID=ubuntu
-  ID_LIKE=debian
 domain: corp.internal
-login_message: "Last login: Fri Dec 12 09:14:33 2025 from 10.0.1.45"
+os: "Ubuntu 22.04.4 LTS"
 username: root

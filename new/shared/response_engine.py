@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from shared.filesystem import FakeFilesystem, UserDatabase, GroupDatabase, valid_name
+from shared import persona
 from shared.config import get
 from shared.connection_manager import _check_session_command_limit, _increment_session_command_count
 from shared.permissions import (
@@ -222,7 +223,21 @@ def _cmd_whoami(ctx: _Ctx) -> ResponsePlan | None:
 def _cmd_uname(ctx: _Ctx) -> ResponsePlan | None:
     # ctx.base, not the raw prefix: `uname\t-a` must answer too.
     if ctx.base == 'uname':
-        return ResponsePlan('command_output', 'Linux honeypot 5.15.0-105-generic #115-Ubuntu SMP Mon Apr 15 09:52:04 UTC 2024 x86_64 x86_64 x86_64 GNU/Linux', '0')
+        flags = ''
+        for a in ctx.args:
+            if a.startswith('--'):
+                flags += {'--all': 'a', '--kernel-name': 's', '--nodename': 'n',
+                          '--kernel-release': 'r', '--kernel-version': 'v',
+                          '--machine': 'm', '--processor': 'p',
+                          '--hardware-platform': 'i', '--operating-system': 'o'}.get(a, '?')
+            elif a.startswith('-'):
+                flags += a[1:]
+        out = persona.uname(flags)
+        if out is None:
+            bad = next((f for f in flags if f not in 'asnrvmpio'), '?')
+            return ResponsePlan('command_output',
+                                f"uname: invalid option -- '{bad}'\nTry 'uname --help' for more information.\n", '1')
+        return ResponsePlan('command_output', out, '0')
     return None
 
 def _cmd_cd(ctx: _Ctx) -> ResponsePlan | None:
@@ -375,7 +390,7 @@ def _cmd_df(ctx: _Ctx) -> ResponsePlan | None:
 
 def _cmd_hostname(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'hostname':
-        return ResponsePlan('command_output', 'honeypot', '0')
+        return ResponsePlan('command_output', persona.hostname(), '0')
     return None
 
 def _apt_denied() -> ResponsePlan:
@@ -1615,10 +1630,10 @@ def _cmd_sudo(ctx: _Ctx) -> ResponsePlan | None:
     # `sudo -l` — list allowed commands. Real output for a typical root user.
     if '-l' in ctx.args and not sub_cmd:
         text = (
-            "Matching Defaults entries for root on web01:\n"
+            f"Matching Defaults entries for root on {persona.hostname()}:\n"
             "    env_reset, mail_badpass,\n"
             "    secure_path=/usr/local/sbin\\:/usr/local/bin\\:/usr/sbin\\:/usr/bin\\:/sbin\\:/bin\n\n"
-            "User root may run the following commands on web01:\n"
+            f"User root may run the following commands on {persona.hostname()}:\n"
             "    (ALL : ALL) ALL\n"
         )
         return ResponsePlan('command_output', text, '0')
