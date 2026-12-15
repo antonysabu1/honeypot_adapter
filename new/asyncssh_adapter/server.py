@@ -191,9 +191,14 @@ class HoneypotSSHServer(asyncssh.SSHServer):
     def public_key_auth_supported(self) -> bool:
         return True
 
-    def validate_password(self, username: str, password: str) -> bool:
+    async def validate_password(self, username: str, password: str) -> bool:
         self._username = username
         success = (password == "password")
+        if not success:
+            # Real sshd delays auth failures via pam_faildelay (~2 s).
+            # An instant rejection is a well-known honeypot fingerprint that
+            # automated scanners (hydra, medusa) detect by response timing.
+            await asyncio.sleep(2.0)
         log_event(build_event(
             session_id=self._session_id,
             source_ip=self._ip,
