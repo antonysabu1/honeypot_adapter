@@ -9,8 +9,11 @@ from shared.shell import (
 )
 
 
+_AUTH_PASSWORD = "password"
+_MAX_AUTH_TRIES = 3
+
+
 class TelnetSession:
-    # SAFETY: No real auth — always returns success
     def __init__(self, transport, session_id, source_ip):
         self.transport = transport
         self.session_id = session_id
@@ -20,6 +23,7 @@ class TelnetSession:
         self.state = "login"
         self.username = ""
         self.password = ""
+        self._auth_tries = 0
         self.current_dir = "/root"
         self.prompt = prompt_for(self.current_dir)
         self.buffer = b""
@@ -181,6 +185,8 @@ class TelnetSession:
             self.state = "password"
         elif self.state == "password":
             self.password = line
+            self._auth_tries += 1
+            success = (line == _AUTH_PASSWORD)
             log_event(build_event(
                 session_id=self.session_id,
                 source_ip=self.source_ip,
@@ -190,9 +196,8 @@ class TelnetSession:
                     "username": self.username,
                     "password": self.password,
                 },
-                response_status="authenticated",
-                response_type="fake_auth_success",
-                # A telnet login always "succeeds", so it is scored directly.
+                response_status="authenticated" if success else "failed",
+                response_type="fake_auth_success" if success else "auth_failure",
                 mitre={
                     "mitre_attack_id": "T1078",
                     "mitre_technique_name": "Valid Accounts",
@@ -201,9 +206,16 @@ class TelnetSession:
                 },
                 raw_metadata=self._raw_metadata(),
             ))
-            self.transport.write(POST_LOGIN_BANNER.encode())
-            self.transport.write(self.prompt.encode())
-            self.state = "shell"
+            if success:
+                self.transport.write(POST_LOGIN_BANNER.encode())
+                self.transport.write(self.prompt.encode())
+                self.state = "shell"
+            elif self._auth_tries >= _MAX_AUTH_TRIES:
+                self.transport.write(b"\r\nLogin incorrect\r\n")
+                self.transport.close()
+            else:
+                self.transport.write(b"\r\nLogin incorrect\r\n\r\nlogin: ")
+                self.state = "login"
         elif self.state == "shell":
             if not line:
                 self.transport.write(("\r\n" + self.prompt).encode())

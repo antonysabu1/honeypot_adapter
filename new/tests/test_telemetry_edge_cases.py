@@ -67,23 +67,26 @@ async def _shell(port, username, password):
 
 def test_failed_auth():
     async def scenario(port):
-        conn, proc, sh = await _shell(port, "root", "wrongpassword")
-        await sh.read_until(b"# ")
-        sh.send(b"exit\r")
-        await sh.read_until(b"logout")
-        conn.close()
-        await conn.wait_closed()
+        try:
+            conn, proc, sh = await _shell(port, "root", "wrongpassword")
+            conn.close()
+            await conn.wait_closed()
+        except asyncssh.misc.PermissionDenied:
+            pass
+        await _wait_for_action(logger_mod.LOG_FILE, "login_attempt")
 
     events = _run(scenario, "honeypot-edge-auth-")
     assert events
     actions = [e["action"] for e in events]
     assert "login_attempt" in actions
+    failed = [e for e in events if e["action"] == "login_attempt"]
+    assert failed[0]["response_status"] == "failed"
     _assert_contract(events, "failed_auth")
 
 
 def test_malformed_input():
     async def scenario(port):
-        conn, proc, sh = await _shell(port, "root", "pass")
+        conn, proc, sh = await _shell(port, "root", "password")
         await sh.read_until(b"# ")
         sh.send(b"\x00\xff\xfe\x80\x81malformed\r")
         await sh.read_until(b"# ", timeout=3.0)
@@ -99,7 +102,7 @@ def test_malformed_input():
 
 def test_chained_command_partial_failure():
     async def scenario(port):
-        conn, proc, sh = await _shell(port, "alice", "pass")
+        conn, proc, sh = await _shell(port, "alice", "password")
         await sh.read_until(b"# ")
         sh.send(b"whoami && nonexistentcmd\r")
         await sh.read_until(b"# ", timeout=5.0)
@@ -117,7 +120,7 @@ def test_chained_command_partial_failure():
 
 def test_disconnect_without_exit():
     async def scenario(port):
-        conn, proc, sh = await _shell(port, "root", "pass")
+        conn, proc, sh = await _shell(port, "root", "password")
         await sh.read_until(b"# ")
         sh.send(b"whoami\r")
         await sh.read_until(b"# ", timeout=5.0)

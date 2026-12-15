@@ -193,17 +193,18 @@ class HoneypotSSHServer(asyncssh.SSHServer):
 
     def validate_password(self, username: str, password: str) -> bool:
         self._username = username
+        success = (password == "password")
         log_event(build_event(
             session_id=self._session_id,
             source_ip=self._ip,
             protocol="ssh",
             action="login_attempt",
             parameters={"username": username, "password": password},
-            response_status="authenticated",
-            response_type="fake_auth_success",
+            response_status="authenticated" if success else "failed",
+            response_type="fake_auth_success" if success else "auth_failure",
             raw_metadata=self._client_metadata(),
         ))
-        return True
+        return success
 
     def validate_public_key(self, username: str, key) -> bool:
         self._username = username
