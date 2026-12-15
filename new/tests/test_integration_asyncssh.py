@@ -87,7 +87,7 @@ async def run_asyncssh_tests():
         # unknown command
         proc.stdin.write(b"hacked\r")
         out = await read_until(proc.stdout, b"command not found")
-        assert b"bash: hacked: command not found" in out, f"bad output: {out!r}"
+        assert b"hacked: command not found" in out, f"bad output: {out!r}"
 
         # known command after cd
         proc.stdin.write(b"ls /etc\r")

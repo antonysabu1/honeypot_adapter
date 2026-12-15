@@ -183,41 +183,41 @@ ok &= check("telnet", "bash --version", {"args": ["--version"], "cwd": ROOT},
                 "bash --version", "GNU bash", "command_output"
 )
 ok &= check("ssh", "python3 --version", {"args": ["--version"], "cwd": ROOT},
-                "python3 --version", "Python 3.11.8", "command_output"
+                "python3 --version", "Python 3.10.12", "command_output"
 )
 ok &= check("ssh", "pip3 list", {"args": ["list"], "cwd": ROOT},
                 "pip3 list", "Package    Version", "command_output"
 )
 ok &= check("ssh", "perl -e 1", {"args": ["-e", "1"], "cwd": ROOT},
-                "perl -e 1", "Can't locate", "command_output"
+                "perl -e 1", "", "command_output"
 )
 ok &= check("ssh", "ruby -e 1", {"args": ["-e", "1"], "cwd": ROOT},
-                "ruby -e 1", "syntax error", "command_output"
+                "ruby -e 1", "not found", "command_not_found", "127"
 )
 ok &= check("ssh", "gcc -o x x.c", {"args": ["-o", "x", "x.c"], "cwd": ROOT},
             "gcc -o x x.c", "no input files", "command_output", "127")
 ok &= check("ssh", "make", {"args": [], "cwd": ROOT},
             "make", "No targets specified", "command_output", "127")
 ok &= check("ssh", "node -e 1", {"args": ["-e", "1"], "cwd": ROOT},
-            "node -e 1", "command not found", "command_not_found", "127")
+            "node -e 1", "not found", "command_not_found", "127")
 ok &= check("ssh", "g++ -o x x.cpp", {"args": ["-o", "x", "x.cpp"], "cwd": ROOT},
             "g++ -o x x.cpp", "no input files", "command_output", "127")
 ok &= check("ssh", "make -n", {"args": ["-n"], "cwd": ROOT},
             "make -n", "No targets specified", "command_output", "127")
 ok &= check("ssh", "cmake", {"args": [], "cwd": ROOT},
-            "cmake", "cmake: command not found", "command_not_found", "127")
+            "cmake", "Command 'cmake' not found", "command_not_found", "127")
 ok &= check("ssh", "cargo --version", {"args": ["--version"], "cwd": ROOT},
-            "cargo --version", "command not found", "command_not_found", "127")
+            "cargo --version", "not found", "command_not_found", "127")
 ok &= check("ssh", "npm --version", {"args": ["--version"], "cwd": ROOT},
-            "npm --version", "command not found", "command_not_found", "127")
+            "npm --version", "not found", "command_not_found", "127")
 ok &= check("ssh", "yarn --version", {"args": ["--version"], "cwd": ROOT},
-            "yarn --version", "command not found", "command_not_found", "127")
+            "yarn --version", "not found", "command_not_found", "127")
 ok &= check("ssh", "pnpm --version", {"args": ["--version"], "cwd": ROOT},
-            "pnpm --version", "command not found", "command_not_found", "127")
+            "pnpm --version", "not found", "command_not_found", "127")
 ok &= check("ssh", "gradle --version", {"args": ["--version"], "cwd": ROOT},
-            "gradle --version", "command not found", "command_not_found", "127")
+            "gradle --version", "not found", "command_not_found", "127")
 ok &= check("ssh", "maven --version", {"args": ["--version"], "cwd": ROOT},
-            "maven --version", "command not found", "command_not_found", "127")
+            "maven --version", "not found", "command_not_found", "127")
 
 
 

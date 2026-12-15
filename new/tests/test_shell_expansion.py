@@ -39,7 +39,7 @@ def test_arithmetic_is_not_eval():
     # Anything that is not plain integer arithmetic must not execute.
     assert "uid=" not in out("ex-4", "echo $((__import__('os').system('id')))")
     # A huge exponent is refused rather than computed.
-    assert out("ex-4", "echo $((9**9**9))").startswith("bash")
+    assert "command not found" in out("ex-4", "echo $((9**9**9))")
 
 
 def test_pid_is_numeric_stable_and_matches_the_shell_state():

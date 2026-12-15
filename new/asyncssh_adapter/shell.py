@@ -107,7 +107,10 @@ class AsyncSSHShell(asyncssh.SSHServerSession):
         response = self._decide(cmd)
 
         if response.response_type == "session_end":
-            self._write(b"\r\nlogout\r\n")
+            if response.output_before_end:
+                self._write(("\r\n" + response.output_before_end.replace("\n", "\r\n")).encode())
+            if response.content == "logout":
+                self._write(b"\r\nlogout\r\n")
             log_event(build_event(
                 self.session_id, self.source_ip, "ssh", cmd,
                 command_parameters(cmd), "0", "session_end", mitre=mitre,
@@ -127,13 +130,17 @@ class AsyncSSHShell(asyncssh.SSHServerSession):
             mitre=mitre, raw_metadata=self._raw_metadata(),
         ))
 
-    def _decide(self, cmd: str):
-        """Answer one command line through the shared decision seam."""
+    def _decide(self, cmd: str, interactive: bool = True):
+        """Answer one command line through the shared decision seam.
+
+        ``interactive`` is False for `ssh host 'cmd'`: a non-interactive bash
+        prints no `[1] 1234` job lines.
+        """
         response = decide_response(
             "ssh",
             self.session_id,
             cmd,
-            {"args": parse_args(cmd), "username": self.username},
+            {"args": parse_args(cmd), "username": self.username, "interactive": interactive},
         )
         self._set_cwd(response.cwd)
         return response
@@ -159,10 +166,12 @@ class AsyncSSHShell(asyncssh.SSHServerSession):
         cmd = command.strip()
         mitre = mitre_analyze(cmd)
 
-        response = self._decide(cmd)
+        response = self._decide(cmd, interactive=False)
 
         if response.response_type == "session_end":
-            # `exit` as an exec: no output, exit 0, logged as the session end.
+            # `exit` as an exec ends the session; anything printed before it still shows.
+            if response.output_before_end:
+                self._write(response.output_before_end.rstrip("\n").encode() + b"\n")
             log_event(build_event(
                 self.session_id, self.source_ip, "ssh", cmd,
                 command_parameters(cmd), "0", "session_end", mitre=mitre,

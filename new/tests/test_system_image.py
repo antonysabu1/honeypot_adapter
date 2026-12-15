@@ -252,3 +252,134 @@ def test_stat_nanoseconds_do_not_repeat():
         if m:
             digits = m.group(1)
             assert digits[:3] != digits[3:6] or digits[3:6] != digits[6:], digits
+
+
+# ── execution layer, interpreters and Ubuntu's "not found" wording ──────────
+
+def test_commands_run_by_absolute_path():
+    assert out("ex-1", "/bin/ls /etc/ssh").split()[0] == "moduli"
+    assert out("ex-1", "/usr/bin/whoami") == "root"
+    assert out("ex-1", "/bin/nothing") == "bash: /bin/nothing: No such file or directory\n"
+    assert out("ex-1", "/etc") == "bash: /etc: Is a directory\n"
+
+
+def test_downloaded_scripts_run_only_when_executable():
+    run("ex-2", "cd /tmp")
+    run("ex-2", "printf '#!/bin/sh\\necho from-script\\nid\\n' > s.sh")
+    denied = run("ex-2", "./s.sh")
+    assert denied.status == "126" and "Permission denied" in denied.content
+    run("ex-2", "chmod +x s.sh")
+    ran = run("ex-2", "./s.sh")
+    assert ran.status == "0" and ran.content.startswith("from-script") and "uid=0(root)" in ran.content
+    assert out("ex-2", "./missing") == "bash: ./missing: No such file or directory\n"
+
+
+def test_piped_scripts_are_answered_not_refused():
+    assert out("ex-3", "echo 'echo one; hostname' | sh").split() == ["one", "web01"]
+    assert out("ex-3", "echo 'whoami' | bash").strip() == "root"
+    assert "command not found" not in out("ex-3", "echo 'id' | sh")
+
+
+def test_python_and_perl_never_print_a_repl_banner_for_code():
+    assert out("ex-4", "python3 -c 'print(1+1)'") == "2\n"
+    assert out("ex-4", "python3 --version") == "Python 3.10.12\n"
+    assert "uid=0(root)" in out("ex-4", "python3 -c 'import os; os.system(\"id\")'")
+    assert out("ex-4", "python3 -c 'import pty; pty.spawn(\"/bin/bash\")'") == ""
+    assert out("ex-4", "perl -e 'print \"hello\\n\"'") == "hello\n"
+    assert "SyntaxError" in out("ex-4", "python3 -c 'print(('")
+
+
+def test_ubuntu_command_not_found_wording():
+    assert out("ex-5", "frobnicate") == "frobnicate: command not found\n"
+    assert out("ex-5", "git status").startswith("Command 'git' not found, but can be installed with:")
+    assert "apt install git" in out("ex-5", "git status")
+    assert out("ex-5", "python").startswith("Command 'python' not found, did you mean:")
+    plan = decide_response("ssh", "ex-5", "frobnicate", {"args": [], "interactive": False})
+    assert plan.content == "bash: line 1: frobnicate: command not found\n"
+
+
+def test_background_jobs():
+    assert re.match(r"^\[1\] \d+\nbg\n\[1\]\+  Done +echo bg$", out("ex-6", "echo bg &"))
+    assert re.match(r"^\[1\] \d+$", out("ex-6", "sleep 100 &"))       # the finished echo freed job 1
+    assert re.match(r"^\[2\] \d+$", out("ex-6", "sleep 200 &"))
+    assert "sleep 100 &" in out("ex-6", "jobs") and "echo bg" not in out("ex-6", "jobs")
+    exec_plan = decide_response("ssh", "ex-7", "sleep 100 &", {"args": [], "interactive": False})
+    assert exec_plan.content == ""            # a non-interactive shell prints no [1] PID line
+
+
+def test_kill_removes_processes_everywhere():
+    assert "apache2" in out("ex-8", "ps -e")
+    run("ex-8", "pkill apache2")
+    assert "apache2" not in out("ex-8", "ps -e") and "apache2" not in out("ex-8", "pstree")
+    assert "845" not in out("ex-8", "ls /proc").split()
+    assert run("ex-8", "kill 99999").status == "1"
+    assert run("ex-8", f"kill -9 $$").response_type == "session_end"
+
+
+def test_tar_and_gzip_round_trip():
+    run("ex-9", "mkdir /tmp/src")
+    run("ex-9", "echo hello > /tmp/src/a.txt")
+    assert out("ex-9", "tar czf /tmp/a.tgz -C /tmp src") == ""
+    assert out("ex-9", "tar tzf /tmp/a.tgz").split() == ["src/", "src/a.txt"]
+    run("ex-9", "mkdir /tmp/dst")
+    run("ex-9", "tar xzf /tmp/a.tgz -C /tmp/dst")
+    assert out("ex-9", "cat /tmp/dst/src/a.txt").strip() == "hello"
+    run("ex-9", "gzip /tmp/dst/src/a.txt")
+    assert out("ex-9", "ls /tmp/dst/src") .split() == ["a.txt.gz"]
+    run("ex-9", "gunzip /tmp/dst/src/a.txt.gz")
+    assert out("ex-9", "cat /tmp/dst/src/a.txt").strip() == "hello"
+    assert "No such file" in out("ex-9", "tar xf /nope.tar")
+
+
+def test_test_builtin_and_friends():
+    assert out("ex-10", "[ -f /etc/passwd ] && echo yes || echo no") == "yes"
+    assert out("ex-10", "[ -d /nope ] || echo missing") == "missing"
+    assert out("ex-10", "test 5 -gt 3 && echo gt") == "gt"
+    assert out("ex-10", "false; echo $?") == "1"
+    assert out("ex-10", "true; echo $?") == "0"
+    assert out("ex-10", "printf '%s-%d\\n' a 5") == "a-5\n"
+    assert out("ex-10", "expr 2 + 3") == "5\n"
+    assert out("ex-10", "bash -c 'whoami; id'").splitlines()[0] == "root"
+    assert out("ex-10", "bash --version").startswith("GNU bash, version 5.1.16")
+
+
+def test_xargs_tee_and_grep_r():
+    assert out("ex-11", "echo /etc/hostname | xargs cat").strip() == "web01"
+    assert out("ex-11", "echo a b c | xargs -n1 echo").split() == ["a", "b", "c"]
+    run("ex-11", "echo hi | tee /tmp/t.txt")
+    assert out("ex-11", "cat /tmp/t.txt").strip() == "hi"
+    assert "/etc/passwd:root:x:0:0" in out("ex-11", "grep root /etc/passwd /etc/group")
+    assert "/etc/ssh/sshd_config" in out("ex-11", "grep -rl PermitRootLogin /etc/ssh")
+
+
+def test_system_information_commands_exist():
+    for line, needle in (("hostnamectl", "Static hostname: web01"), ("timedatectl", "Time zone: Etc/UTC"),
+                         ("lsmod", "Module"), ("lspci", "Host bridge"), ("users", "root"),
+                         ("sysctl kernel.hostname", "kernel.hostname = web01"), ("getent passwd root", "root:x:0:0"),
+                         ("fdisk -l", "Disk /dev/sda: 40 GiB"), ("blkid", "cloudimg-rootfs"),
+                         ("xxd /etc/hostname", "7765 6230 310a"), ("ldd /bin/ls", "libc.so.6"),
+                         ("man ls", "unminimize"), ("top -bn1", "MiB Mem"), ("vmstat", "procs"),
+                         ("mktemp", "/tmp/tmp."), ("umask", "0022"), ("ulimit -n", "1024")):
+        assert needle in out("ex-12", line), (line, out("ex-12", line))
+
+
+def test_non_interactive_lines_use_the_non_interactive_wording_throughout():
+    line = "echo ok; foo; echo bg &"
+    inter = decide_response("ssh", "ni-1", line, {"args": [], "interactive": True}).content
+    batch = decide_response("ssh", "ni-2", line, {"args": [], "interactive": False}).content
+    assert "foo: command not found" in inter and "bash: line 1:" not in inter and re.search(r"\[1\] \d+", inter)
+    assert "bash: line 1: foo: command not found" in batch and "[1]" not in batch
+
+
+def test_output_before_a_session_ending_command_is_kept():
+    plan = decide_response("ssh", "ni-3", "echo before; kill -9 $$; echo never", {"args": []})
+    assert plan.response_type == "session_end" and plan.output_before_end == "before\n"
+    exit_plan = decide_response("ssh", "ni-4", "hostname; exit", {"args": []})
+    assert exit_plan.response_type == "session_end" and exit_plan.output_before_end == "web01\n"
+
+
+def test_standard_server_tools_exist():
+    assert out("ni-5", "ufw status") == "Status: inactive\n"
+    assert out("ni-5", "snap list").startswith("Name")
+    assert "Chain INPUT (policy ACCEPT)" in out("ni-5", "iptables -L")
+    assert "1 sessions listed." in out("ni-5", "loginctl")

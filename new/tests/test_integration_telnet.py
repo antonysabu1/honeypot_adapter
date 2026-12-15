@@ -107,7 +107,7 @@ def main() -> None:
         # --- 6) unknown command -> command not found ---
         sock.sendall(b"hacked\r\n")
         out = recv_until(sock, b"command not found")
-        assert b"bash: hacked: command not found" in out, f"bad output: {out!r}"
+        assert b"hacked: command not found" in out, f"bad output: {out!r}"
 
         # --- 7) known command after cd ---
         sock.sendall(b"cat /etc/hosts\r\n")

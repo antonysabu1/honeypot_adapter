@@ -54,25 +54,25 @@ UNAME = ("Linux web01 5.15.0-105-generic #115-Ubuntu SMP Mon Apr 15 "
 
 # --- `;` runs every segment and yields the last status ---------------------
 check("id; uname -a", f"{UID}\n{UNAME}", "0")
-check("id; bogus", f"{UID}\nbash: bogus: command not found", "127",
+check("id; bogus", f"{UID}\nbogus: command not found", "127",
       expect_type="command_not_found")
-check("id; bogus; whoami", f"{UID}\nbash: bogus: command not found\nroot", "0")
+check("id; bogus; whoami", f"{UID}\nbogus: command not found\nroot", "0")
 check("id;", UID, "0", label="trailing separator")
 check("id && ", UID, "0", label="trailing &&")
 check(";", "", "0", label="separator only")
 
 # --- `&&` stops at the first failure --------------------------------------
-check("bogus && id", "bash: bogus: command not found", "127",
+check("bogus && id", "bogus: command not found", "127",
       expect_type="command_not_found", label="&& short-circuits")
 check("id && whoami", f"{UID}\nroot", "0")
 
 # --- `||` runs after a failure and is skipped after a success -------------
-check("bogus || whoami", "bash: bogus: command not found\nroot", "0")
+check("bogus || whoami", "bogus: command not found\nroot", "0")
 check("id || whoami", UID, "0", label="|| skipped on success")
-check("bogus || id || whoami", f"bash: bogus: command not found\n{UID}", "0")
+check("bogus || id || whoami", f"bogus: command not found\n{UID}", "0")
 
 # --- exit status follows the last segment actually executed ---------------
-check("bogus && id", "bash: bogus: command not found", "127",
+check("bogus && id", "bogus: command not found", "127",
       label="status is the failing segment")
 
 # --- `cd` inside a chain moves the cwd and is handed back -----------------

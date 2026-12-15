@@ -238,7 +238,10 @@ class TelnetSession:
                 self.prompt = prompt_for(self.current_dir)
 
             if response.response_type == "session_end":
-                self.transport.write(b"\r\nlogout\r\n")
+                if response.output_before_end:
+                    self.transport.write(("\r\n" + response.output_before_end.replace("\n", "\r\n")).encode())
+                if response.content == "logout":
+                    self.transport.write(b"\r\nlogout\r\n")
                 self._log(line, "0", "session_end", mitre)
                 self.transport.close()
                 return

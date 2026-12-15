@@ -158,7 +158,7 @@ def command_process(st, argv: list[str], pid: int) -> Proc:
 
 
 def all_processes(st, command: Proc | None = None) -> list[Proc]:
-    procs = system_processes() + session_processes(st)
+    procs = [p for p in system_processes() + session_processes(st) if p.pid not in st.killed_pids]
     if command is not None:
         procs.append(command)
     return sorted(procs, key=lambda p: p.pid)

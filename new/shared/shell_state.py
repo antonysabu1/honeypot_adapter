@@ -70,6 +70,11 @@ class VirtualShellState:
     shell_pid: int = 0
     pid_cursor: int = 0
     proc_self_pid: int = 0
+    killed_pids: set = field(default_factory=set)
+    jobs: list = field(default_factory=list)
+    # False while an `ssh host 'cmd'` exec line (or a script) runs: a
+    # non-interactive bash words errors differently and prints no job lines.
+    interactive: bool = True
     protocol: str = "ssh"
 
     # Exit status of the previous command, for $?.
@@ -135,10 +140,20 @@ class VirtualShellState:
             shell_pid=self.shell_pid,
             pid_cursor=self.pid_cursor,
             proc_self_pid=self.proc_self_pid,
+            killed_pids=set(self.killed_pids),
+            jobs=[dict(j) for j in self.jobs],
+            interactive=self.interactive,
             protocol=self.protocol,
             last_status=self.last_status,
             hostname=self.hostname,
         )
+
+    def start_job(self, command: str) -> dict:
+        """Record a command started with `&` and return its job-table entry."""
+        number = max((j["number"] for j in self.jobs), default=0) + 1
+        job = {"number": number, "pid": self.spawn_pid(), "command": command.strip()}
+        self.jobs.append(job)
+        return job
 
     def spawn_pid(self) -> int:
         """PID for the next process started from this shell.

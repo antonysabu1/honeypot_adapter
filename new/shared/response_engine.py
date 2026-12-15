@@ -12,12 +12,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from shared.filesystem import FakeFilesystem, UserDatabase, GroupDatabase, valid_name
-from shared import hardware, persona, procmodel, sockets
+from shared import cmdkit, cmds_interp, extra_commands, hardware, persona, procmodel, sockets
 from shared.config import get
 from shared.connection_manager import _check_session_command_limit, _increment_session_command_count
 from shared.permissions import (
     R,
     W,
+    X,
     can_administer,
     can_chmod,
     can_chown,
@@ -57,6 +58,9 @@ class ResponsePlan:
     # plan answered a wget/curl that fetched a payload. Recorded by the
     # transport instead of being shown to the attacker.
     capture: dict | None = None
+    # Output produced by earlier commands on a line that then ended the
+    # session (`id; kill -9 $$`): shown before the connection closes.
+    output_before_end: str = ""
 
 def _fake_date() -> str:
     """GNU `date`-style output (UTC, like a server misconfigured for realism)."""
@@ -80,6 +84,9 @@ class _Ctx:
     # user/group databases. Handlers ask shared.permissions, never the host.
     identity: object
     shell_state: "VirtualShellState | None" = None
+    protocol: str = "ssh"
+    session_id: str = ""
+    interactive: bool = True
 
 
 def _own(fs, path: str, ident) -> None:
@@ -1451,11 +1458,6 @@ def _cmd_coredumpctl(ctx: _Ctx) -> ResponsePlan | None:
         return ResponsePlan('command_output', 'TEM  PID  UID  GID   AGE   RUNTIME   DESCRIPTION\n(empty)\n\nNo coredumps found.\n', '0')
     return None
 
-def _cmd_bash(ctx: _Ctx) -> ResponsePlan | None:
-    if ctx.base == 'bash':
-        return ResponsePlan('command_output', 'GNU bash, version 5.2.21(1)-release (x86_64-pc-linux-gnu)\n', '0')
-    return None
-
 def _cmd_python(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'python' or ctx.base == 'python3':
         return ResponsePlan('command_output', 'Python 3.11.8 (main, Dec 15 2023, 12:00:00) [GCC 13.2.0] on linux\nType "help", "copyright", "credits" or "license" for more information.\n>>> ', '0')
@@ -1473,12 +1475,12 @@ def _cmd_ruby(ctx: _Ctx) -> ResponsePlan | None:
 
 def _cmd_php(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'php':
-        return ResponsePlan('command_output', 'command not found\n', '127')
+        return ResponsePlan('command_not_found', cmds_interp.not_found_text(ctx.base, interactive=ctx.interactive), '127')
     return None
 
 def _cmd_node(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base in ('node', 'go', 'rust', 'java', 'cargo', 'npm', 'yarn', 'pnpm', 'gradle', 'maven'):
-        return ResponsePlan('command_not_found', f'{ctx.base}: command not found\n', '127')
+        return ResponsePlan('command_not_found', cmds_interp.not_found_text(ctx.base, interactive=ctx.interactive), '127')
     return None
 
 def _cmd_gcc(ctx: _Ctx) -> ResponsePlan | None:
@@ -1493,7 +1495,7 @@ def _cmd_make(ctx: _Ctx) -> ResponsePlan | None:
 
 def _cmd_cmake(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'cmake':
-        return ResponsePlan('command_not_found', 'cmake: command not found\n', '127')
+        return ResponsePlan('command_not_found', cmds_interp.not_found_text('cmake', interactive=ctx.interactive), '127')
     return None
 
 def _cmd_pip(ctx: _Ctx) -> ResponsePlan | None:
@@ -1625,10 +1627,13 @@ def _wget_argv(base: str, args: list) -> tuple[str | None, str | None]:
     return url, target
 
 
+def _cmd_extra(ctx: _Ctx) -> ResponsePlan | None:
+    return extra_commands.run(ctx)
+
 def _cmd_wget(ctx: _Ctx) -> ResponsePlan | None:
     # nc/ncat/nmap stay out of scope here: they're not file-transfer tools.
     if ctx.base in ('nc', 'ncat', 'nmap'):
-        return ResponsePlan('command_not_found', f'bash: {ctx.base}: command not found\n', '127')
+        return ResponsePlan('command_not_found', cmds_interp.not_found_text(ctx.base, interactive=ctx.interactive), '127')
     if ctx.base not in ('wget', 'curl'):
         return None
 
@@ -1786,59 +1791,54 @@ def _cmd_crontab(ctx: _Ctx) -> ResponsePlan | None:
 def _cmd_sudo(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base != 'sudo':
         return None
+    args = list(ctx.args)
+    wants_shell = False
+    list_only = False
+    while args and args[0].startswith('-') and args[0] != '--':
+        opt = args.pop(0)
+        if opt in ('-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-T', '-U') and args:
+            args.pop(0)
+        elif opt in ('-i', '-s'):
+            wants_shell = True
+        elif opt == '-l':
+            list_only = True
+    if args and args[0] == '--':
+        args.pop(0)
 
-    # Strip sudo-level flags (-u, -i, -s, -l, -n, -k, -K, -v, -H, -E)
-    # to find what the attacker actually wants to run.
-    sub_args = [a for a in ctx.args if not a.startswith('-')]
-    sub_cmd = sub_args[0] if sub_args else ''
-
-    # `sudo -l` — list allowed commands. Real output for a typical root user.
-    if '-l' in ctx.args and not sub_cmd:
+    # `sudo -l` -- list allowed commands (convincing output for root).
+    if list_only and not args:
         text = (
             f"Matching Defaults entries for root on {persona.hostname()}:\n"
             "    env_reset, mail_badpass,\n"
-            "    secure_path=/usr/local/sbin\\:/usr/local/bin\\:/usr/sbin\\:/usr/bin\\:/sbin\\:/bin\n\n"
+            "    secure_path=/usr/local/sbin\\:/usr/local/bin\\:/usr/sbin\\:/usr/bin\\:/sbin\\:/bin\\:/snap/bin,\n"
+            "    use_pty\n\n"
             f"User root may run the following commands on {persona.hostname()}:\n"
             "    (ALL : ALL) ALL\n"
         )
         return ResponsePlan('command_output', text, '0')
 
-    # `sudo su`, `sudo bash`, `sudo -i`, `sudo -s` — shell escalation.
-    # Already root, so it succeeds silently (real sshd behaviour for root).
-    if sub_cmd in ('su', 'bash', 'sh', 'zsh', '/bin/bash', '/bin/sh') or '-i' in ctx.args or '-s' in ctx.args:
-        return ResponsePlan(
-            'privilege_escalation',
-            '',  # already root — no visible output, just a new prompt
-            '0',
-        )
+    # `sudo -i`, `sudo -s`, `sudo su`, `sudo bash`: already root, so a new
+    # shell is silent (real sudo behaves the same for root).
+    if (wants_shell and not args) or (args and args[0] in ('su', 'bash', 'sh', '/bin/bash', '/bin/sh', '-')
+                                      and len(args) == 1):
+        return ResponsePlan('privilege_escalation', '', '0')
+    if not args:
+        return ResponsePlan('command_output', 'usage: sudo -h | -K | -k | -V\nusage: sudo -v [-ABkNnS] [-g group] [-h host] [-p prompt] [-u user]\n', '1')
 
-    # `sudo <anything>` — execute with elevated privilege.
-    # Pass the sub-command back through decide_response so it gets full
-    # static handler coverage. Build a minimal parameter dict for it.
-    if sub_cmd:
-        sub_line = ' '.join(sub_args)
-        inner = decide_response(
-            ctx.cmd.split()[0] if ctx.cmd else 'ssh',  # protocol placeholder
-            '',
-            sub_line,
-            {'args': sub_args[1:], 'username': 'root'},
-            ctx.fs,
-        )
-        return ResponsePlan(
-            'privilege_escalation',
-            inner.content,
-            inner.status,
-            redirect=inner.redirect,
-            cwd=inner.cwd,
-            capture=inner.capture,
-        )
-
-    return ResponsePlan('command_output', f'sudo: no command specified\n', '1')
+    inner = cmdkit.run_line(ctx, ' '.join(args))
+    return ResponsePlan(
+        'privilege_escalation' if inner.response_type != 'session_end' else 'session_end',
+        inner.content,
+        inner.status,
+        redirect=inner.redirect,
+        cwd=inner.cwd,
+        capture=inner.capture,
+    )
 
 
 def _cmd_ssh(ctx: _Ctx) -> ResponsePlan | None:
     if ctx.base == 'ssh' or ctx.base == 'scp' or ctx.base == 'sftp' or (ctx.base == 'rsync'):
-        return ResponsePlan('command_not_found', f'bash: {ctx.base}: command not found\n', '127')
+        return ResponsePlan('command_not_found', cmds_interp.not_found_text(ctx.base, interactive=ctx.interactive), '127')
     return None
 
 
@@ -2147,6 +2147,7 @@ def _cmd_unset(ctx: _Ctx) -> ResponsePlan | None:
     return None
 
 _ROUTES: tuple = (
+    _cmd_extra,
     _cmd_ls,
     _cmd_cat,
     _cmd_view,
@@ -2222,7 +2223,6 @@ _ROUTES: tuple = (
     _cmd_service,
     _cmd_journalctl,
     _cmd_coredumpctl,
-    _cmd_bash,
     _cmd_python,
     _cmd_perl,
     _cmd_ruby,
@@ -2271,6 +2271,8 @@ def decide_response(
         fs = state.fs
         if shell_state is None:
             shell_state = state.shell
+    if shell_state is not None:
+        shell_state.interactive = parameters.get("interactive", True)
     # Check shell-syntax-ness against a $(...)-masked view: a `|`/`;`/
     # redirection that's actually inside a command substitution must not
     # make a single command look like a pipeline/sequence at this top
@@ -2383,6 +2385,9 @@ def _decide_command_impl(
         username=username,
         identity=identity_for(fs, username),
         shell_state=shell_state,
+        protocol=protocol,
+        session_id=session_id,
+        interactive=shell_state.interactive if shell_state is not None else parameters.get('interactive', True),
     )
     # Enforce max_commands_per_session limit
     if session_id and not _check_session_command_limit(session_id):
@@ -2399,6 +2404,10 @@ def _decide_command_impl(
         # runs no command and reports success, silently -- not
         # "bash: : command not found".
         return ResponsePlan('command_output', '', '0')
+    if '/' in ctx.base:
+        executed = _exec_path(ctx, protocol, session_id, parameters, fs, username, shell_state, _subst_depth)
+        if executed is not None:
+            return executed
     for handler in _ROUTES:
         plan = handler(ctx)
         if plan is not None:
@@ -2416,7 +2425,42 @@ def _decide_command_impl(
     if ai_output is not None:
         return ResponsePlan("ai_fallback", ai_output, "0")
 
-    return ResponsePlan("command_not_found", f"bash: {ctx.base}: command not found\n", "127")
+    return ResponsePlan("command_not_found",
+                        cmds_interp.not_found_text(ctx.base, interactive=ctx.interactive), "127")
+
+
+_SYSTEM_BIN_DIRS = ("/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin", "/bin", "/sbin")
+
+
+def _exec_path(ctx: _Ctx, protocol, session_id, parameters, fs, username, shell_state, depth):
+    """Run a command given as a path: `/bin/ls`, `./payload`, `/tmp/x.sh`."""
+    path = _resolve_path(ctx.base, ctx.cwd)
+    if not fs.exists(path) and fs.readlink(path) is None:
+        return ResponsePlan("command_not_found", f"bash: {ctx.base}: No such file or directory\n", "127")
+    node = fs.resolve(path)
+    if node is None or node.is_dir:
+        return ResponsePlan("command_not_found", f"bash: {ctx.base}: Is a directory\n", "126")
+    if not check(fs, path, ctx.identity, X) or not (node.mode & 0o111):
+        return ResponsePlan("command_not_found", f"bash: {ctx.base}: Permission denied\n", "126")
+    real = fs.canonical(path)
+    name = posixpath.basename(real)
+    if posixpath.dirname(real) in _SYSTEM_BIN_DIRS and name:
+        rest = ctx.cmd[len(ctx.cmd.split(None, 1)[0]):]
+        return _decide_command_impl(protocol, session_id, name + rest, {"cwd": ctx.cwd, "interactive": ctx.interactive},
+                                    fs, username, shell_state, depth)
+    text = node.content
+    if text.startswith("#!"):
+        shebang = text.splitlines()[0]
+        if re.search(r"\b(ba|da|a)?sh\b", shebang):
+            return cmdkit.run_script(ctx, text)
+        interpreter = "python3" if "python" in shebang else "perl" if "perl" in shebang else None
+        if interpreter:
+            return cmdkit.to_plan(extra_commands.COMMANDS[interpreter](
+                _Ctx(**{**ctx.__dict__, "base": interpreter, "args": [ctx.base] + list(ctx.args)})))
+        return ResponsePlan("command_output", "", "0")
+    if text.startswith("\x7fELF") or text.startswith("[binary payload") or node.size:
+        return ResponsePlan("command_output", "", "0")      # an opaque binary: runs, says nothing
+    return cmdkit.run_script(ctx, text)                      # no shebang: bash runs it as a script
 
 def _base(p: str) -> str:
     return p.rsplit("/", 1)[-1] if "/" in p else p
@@ -2804,7 +2848,10 @@ def _file_operand(args: list, cwd: str = "/") -> str | None:
 # ---------------------------------------------------------------------------
 
 
-def _tokenize(line: str) -> list[tuple[str, str]]:
+_BG = "\x03"   # marks a segment that ended in a lone `&` (run in the background)
+
+
+def _tokenize(line: str, keep_background: bool = False) -> list[tuple[str, str]]:
     """Split a command line into (connector, segment) pairs.
 
     Connectors are `;`, `&&` and `||`; the first segment is tagged `;`. Empty
@@ -2847,6 +2894,13 @@ def _tokenize(line: str) -> list[tuple[str, str]]:
             connector = ";"
             i += 1
             continue
+        if ch == "&" and two != "&&" and not (buf and buf[-1] in ">&") and line[i + 1:i + 2] != ">":
+            # a lone `&`: the command before it runs in the background
+            tokens.append((connector, "".join(buf).strip() + (_BG if keep_background else "")))
+            buf = []
+            connector = ";"
+            i += 1
+            continue
         buf.append(ch)
         i += 1
     tokens.append((connector, "".join(buf).strip()))
@@ -2866,6 +2920,102 @@ def has_shell_syntax(line: str) -> bool:
         return True
     stages, red = parse_segment(line)
     return len(stages) > 1 or red.any
+
+
+def _pipe_stage(stage: str, text: str, cwd: str, fs: FakeFilesystem, protocol: str,
+                session_id: str, username: str, shell_state, depth: int):
+    """Stages that consume piped text but are not pure filters: `tee`, `xargs`,
+    a shell reading a script (`curl ... | sh`), and interpreters. Returns
+    (text, status), or None if ``stage`` is not one of these."""
+    parts = shell_tokenize(stage)
+    while parts and parts[0] == 'sudo':
+        parts.pop(0)
+        while parts and parts[0].startswith('-'):
+            opt = parts.pop(0)
+            if opt in ('-u', '-g') and parts:
+                parts.pop(0)
+    if not parts:
+        return None
+    name, args = parts[0], parts[1:]
+
+    if name == 'tee':
+        ident = identity_for(fs, username)
+        out = ''
+        for target in [a for a in args if not a.startswith('-')]:
+            path = _resolve_path(target, cwd)
+            if not can_write(fs, path, ident):
+                out += f"tee: {target}: Permission denied\n"
+                continue
+            existed = fs.exists(path)
+            fs.write(path, text, append='-a' in args)
+            if not existed:
+                _own(fs, path, ident)
+        return out + text, '0'
+
+    if name in ('sh', 'bash', 'dash') and shell_state is not None and '-c' not in args:
+        ctx = _Ctx(cmd=stage, base=name, args=args, cwd=cwd, fs=fs, username=username,
+                   identity=identity_for(fs, username), shell_state=shell_state,
+                   protocol=protocol, session_id=session_id)
+        plan = cmdkit.run_script(ctx, text, shell_name=name)
+        return plan.content, plan.status
+
+    if name in ('python3', 'perl'):
+        return '', '0'
+
+    if name == 'xargs':
+        import shlex
+        delim, per_batch, replace, no_run_empty = None, None, None, False
+        i = 0
+        while i < len(args) and args[i].startswith('-') and args[i] != '--':
+            opt = args[i]
+            if opt == '-0':
+                delim = '\0'
+            elif opt == '-r' or opt == '--no-run-if-empty':
+                no_run_empty = True
+            elif opt in ('-n', '-L', '-P', '-I', '-d', '-s') and i + 1 < len(args):
+                value = args[i + 1]
+                i += 1
+                if opt in ('-n', '-L') and value.isdigit():
+                    per_batch = int(value)
+                elif opt == '-I':
+                    replace = value
+                elif opt == '-d':
+                    delim = value.replace('\\n', '\n')
+            elif opt.startswith('-I') and len(opt) > 2:
+                replace = opt[2:]
+            elif opt.startswith('-n') and opt[2:].isdigit():
+                per_batch = int(opt[2:])
+            i += 1
+        command = args[i:] or ['echo']
+        if delim is not None:
+            items = [x for x in text.split(delim) if x != '']
+        elif replace:
+            items = [x for x in text.splitlines() if x.strip()]
+        else:
+            items = shlex.split(text) if text.strip() else []
+        if not items and no_run_empty:
+            return '', '0'
+        if replace:
+            batches = [[item] for item in items]
+        elif per_batch:
+            batches = [items[k:k + per_batch] for k in range(0, len(items), per_batch)] or [[]]
+        else:
+            batches = [items]
+        outputs, status = [], '0'
+        for batch in batches:
+            if replace:
+                line = ' '.join(c.replace(replace, batch[0]) for c in command)
+            else:
+                line = ' '.join(command + [shlex.quote(x) for x in batch])
+            plan = _decide_command(protocol, session_id, line, {'args': parse_args(line), 'cwd': cwd},
+                                   fs, username, shell_state, depth)
+            if plan.content:
+                outputs.append(plan.content.rstrip('\n'))
+            if plan.status != '0':
+                status = '123'
+        return ('\n'.join(outputs) + '\n' if outputs else ''), status
+
+    return None
 
 
 def _run_pipeline(
@@ -2907,12 +3057,15 @@ def _run_pipeline(
             # empty input, which would only add a misleading status.
             break
         real_stage = _unmask_cmdsubst(stage, _originals)
-        filtered = apply_filter(real_stage, text)
+        filtered = _pipe_stage(real_stage, text, cwd, fs, protocol, session_id, username,
+                               shell_state, _subst_depth)
+        if filtered is None:
+            filtered = apply_filter(real_stage, text)
         if filtered is None:
             name = real_stage.split()[0] if real_stage.split() else real_stage
             # Unrecognised stages are refused, never guessed or forwarded.
             return ResponsePlan(
-                "command_not_found", f"bash: {name}: command not found\n", "127"
+                "command_not_found", cmds_interp.not_found_text(name, interactive=True), "127"
             ), cwd
         text, status = filtered
 
@@ -3015,6 +3168,25 @@ def _run_segment(
                                   shell_state, _subst_depth, _originals)
     return _apply_redirections(plan, red, cwd, fs, ident), new_cwd
 
+_LONG_RUNNERS = {"sleep", "watch", "ping", "tail", "top", "nc", "python3", "perl", "bash", "sh", "dash", "ssh"}
+
+
+def _finishes_instantly(command: str) -> bool:
+    """Whether a backgrounded command is over before the next prompt.
+
+    `echo hi &` is, `sleep 100 &` and `./miner &` are not: they stay in `jobs`.
+    """
+    words = command.split()
+    while words and (words[0] in ("nohup", "sudo", "time", "nice") or "=" in words[0].split("/")[0]):
+        words = words[1:]
+        while words and words[0].startswith("-"):
+            words = words[1:]
+    if not words:
+        return True
+    first = words[0]
+    return not (first.startswith(("./", "/", "~")) or first in _LONG_RUNNERS)
+
+
 def _move_cwd(shell_state: VirtualShellState, old_cwd: str, new_cwd: str) -> None:
     shell_state.cwd = new_cwd
     shell_state.old_pwd = old_cwd
@@ -3059,11 +3231,13 @@ def decide_line(
                                fs, username, shell_state, _subst_depth)
         return plan, shell_state.cwd if shell_state is not None else cwd
 
-    tokens = _tokenize(_masked_action)
+    tokens = _tokenize(_masked_action, keep_background=True)
     ident = identity_for(fs, username)
     ran: list[ResponsePlan] = []
     status = "0"
     for connector, segment in tokens:
+        background = segment.endswith(_BG)
+        segment = segment.rstrip(_BG)
         if not segment:
             continue
         if connector == "&&" and status != "0":
@@ -3074,12 +3248,27 @@ def decide_line(
         plan, new_cwd = _run_segment(segment, cwd, fs, protocol, session_id,
                                      username, ident, shell_state, _subst_depth,
                                      _originals)
+        if background and shell_state is not None:
+            text = _unmask_cmdsubst(segment, _originals)
+            job = shell_state.start_job(text)
+            quick = _finishes_instantly(text)
+            if quick:
+                shell_state.jobs.remove(job)
+            if shell_state.interactive:
+                body = f"[{job['number']}] {job['pid']}\n" + plan.content
+                if quick:
+                    body = body.rstrip("\n") + f"\n[{job['number']}]+  {'Done':<24}{text}\n"
+                plan = ResponsePlan(plan.response_type, body, "0", redirect=plan.redirect, capture=plan.capture)
+            else:
+                plan = ResponsePlan(plan.response_type, plan.content, "0", redirect=plan.redirect, capture=plan.capture)
         if shell_state is not None and new_cwd != cwd:
             _move_cwd(shell_state, cwd, new_cwd)
         cwd = new_cwd
         status = plan.status
         if plan.response_type == "session_end":
-            return ResponsePlan("session_end", plan.content, plan.status), cwd
+            prior = "\n".join(p.content.rstrip("\n") for p in ran if p.content)
+            return ResponsePlan("session_end", plan.content, plan.status,
+                                output_before_end=prior + "\n" if prior else ""), cwd
         ran.append(plan)
 
     if len(tokens) <= 1:

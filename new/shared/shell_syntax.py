@@ -12,6 +12,8 @@ touch the real filesystem or network; the only writable thing is the fake tree.
 """
 
 import base64 as _base64
+import hashlib as _hashlib
+import random as _random
 import re
 from dataclasses import dataclass
 
@@ -23,7 +25,9 @@ DEVNULL = "/dev/null"
 _OPERATORS = ("2>&1", "&>>", ">&", "2>>", "1>>", "2>", "1>", "&>", ">>", ">")
 
 # Filters a pipeline may hand text to. Anything else is refused, not guessed.
-FILTERS = ("cat", "grep", "head", "tail", "cut", "sort", "uniq", "wc", "base64", "sed", "tr")
+FILTERS = ("cat", "grep", "egrep", "fgrep", "head", "tail", "cut", "sort", "uniq", "wc", "base64", "sed", "tr",
+           "tac", "rev", "column", "fold", "expand", "shuf", "paste", "md5sum", "sha1sum", "sha256sum",
+           "sha512sum", "less", "more")
 
 
 @dataclass
@@ -229,19 +233,25 @@ def apply_filter(stage: str, text: str) -> tuple[str, str] | None:
     if name == "cat":
         return text, "0"
 
-    if name == "grep":
-        pattern = next((a for a in args if not a.startswith("-")), None)
-        if pattern is None:
+    if name in ("grep", "egrep", "fgrep"):
+        spec = parse_grep(name, args)
+        if spec is None:
             return "", "2"
-        try:
-            rx = re.compile(_unquote(pattern), re.IGNORECASE if "-i" in args else 0)
-        except re.error:
-            return "", "2"
-        invert = "-v" in args
-        kept = [ln for ln in lines if bool(rx.search(ln)) != invert]
-        if "-c" in args:
-            return f"{len(kept)}\n", ("0" if kept else "1")
-        return "".join(ln + "\n" for ln in kept), ("0" if kept else "1")
+        kept, shown = [], []
+        for number, ln in enumerate(lines, 1):
+            hits = spec.search(ln)
+            if bool(hits) != spec.invert:
+                kept.append(ln)
+                if spec.only:
+                    shown += [(number, h) for h in hits if h]
+                else:
+                    shown.append((number, ln))
+        status = "0" if kept else "1"
+        if spec.count:
+            return f"{len(kept)}\n", status
+        if spec.quiet:
+            return "", status
+        return "".join((f"{n}:" if spec.numbers else "") + t + "\n" for n, t in shown), status
 
     if name in ("head", "tail"):
         count = 10
@@ -320,6 +330,56 @@ def apply_filter(stage: str, text: str) -> tuple[str, str] | None:
         return (f"{len(lines)} {len(text.split())} "
                 f"{len(text.encode('utf-8'))}\n"), "0"
 
+    if name in ("less", "more"):
+        return text, "0"
+
+    if name == "tac":
+        return "".join(ln + "\n" for ln in reversed(lines)), "0"
+
+    if name == "rev":
+        return "".join(ln[::-1] + "\n" for ln in lines), "0"
+
+    if name in ("md5sum", "sha1sum", "sha256sum", "sha512sum"):
+        algo = {"md5sum": "md5", "sha1sum": "sha1", "sha256sum": "sha256", "sha512sum": "sha512"}[name]
+        return f"{_hashlib.new(algo, text.encode()).hexdigest()}  -\n", "0"
+
+    if name == "column":
+        sep = _opt(args, "-s")
+        if "-t" not in args:
+            return text, "0"
+        rows = [ln.split(sep) if sep else ln.split() for ln in lines]
+        cols = max((len(r) for r in rows), default=0)
+        widths = [max((len(r[i]) for r in rows if i < len(r)), default=0) for i in range(cols)]
+        out = ["  ".join(c.ljust(widths[i]) for i, c in enumerate(r)).rstrip() for r in rows]
+        return "".join(ln + "\n" for ln in out), "0"
+
+    if name == "fold":
+        width = 80
+        for i, a in enumerate(args):
+            if a == "-w" and i + 1 < len(args):
+                width = _int(args[i + 1], 80)
+            elif a.startswith("-w"):
+                width = _int(a[2:], 80)
+        out = []
+        for ln in lines:
+            out += [ln[i:i + width] for i in range(0, len(ln), width)] or [""]
+        return "".join(ln + "\n" for ln in out), "0"
+
+    if name == "expand":
+        return "".join(ln.expandtabs(8) + "\n" for ln in lines), "0"
+
+    if name == "shuf":
+        count = next((_int(args[i + 1], len(lines)) for i, a in enumerate(args[:-1]) if a == "-n"), len(lines))
+        pool = list(lines)
+        _random.shuffle(pool)
+        return "".join(ln + "\n" for ln in pool[:count]), "0"
+
+    if name == "paste":
+        delim = _opt(args, "-d", "\t")
+        if "-s" in args:
+            return delim.join(lines) + "\n", "0"
+        return text, "0"
+
     if name == "sed":
         return _sed(args, text)
 
@@ -327,6 +387,83 @@ def apply_filter(stage: str, text: str) -> tuple[str, str] | None:
         return _tr(args, text)
 
     return None
+
+
+# ── grep ────────────────────────────────────────────────────────────────────
+
+@dataclass
+class GrepSpec:
+    patterns: list
+    invert: bool = False
+    count: bool = False
+    numbers: bool = False
+    only: bool = False
+    quiet: bool = False
+    list_files: bool = False
+    list_missing: bool = False
+    recursive: bool = False
+    with_name: bool | None = None
+    files: list = None
+
+    def search(self, line: str) -> list[str]:
+        """Matched substrings of ``line`` (empty list when nothing matches)."""
+        found: list[str] = []
+        for rx in self.patterns:
+            found += [m.group(0) for m in rx.finditer(line)]
+        return found
+
+
+def parse_grep(name: str, args: list[str]) -> "GrepSpec | None":
+    """Parse grep's options; the first operand is the pattern, the rest are files."""
+    flags: set[str] = set()
+    patterns: list[str] = []
+    operands: list[str] = []
+    it = iter(range(len(args)))
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "-e" and i + 1 < len(args):
+            patterns.append(_unquote(args[i + 1]))
+            i += 2
+            continue
+        if a.startswith("--"):
+            flags.add({"--ignore-case": "i", "--invert-match": "v", "--count": "c", "--line-number": "n",
+                       "--only-matching": "o", "--recursive": "r", "--quiet": "q", "--extended-regexp": "E",
+                       "--fixed-strings": "F", "--word-regexp": "w", "--files-with-matches": "l",
+                       "--no-filename": "h", "--with-filename": "H"}.get(a.split("=")[0], ""))
+        elif a.startswith("-") and len(a) > 1 and not a[1:].isdigit():
+            flags.update(a[1:])
+        else:
+            operands.append(a)
+        i += 1
+    if not patterns:
+        if not operands:
+            return None
+        patterns = [_unquote(operands.pop(0))]
+    extended = "E" in flags or name == "egrep" or "P" in flags
+    fixed = "F" in flags or name == "fgrep"
+    compiled = []
+    for pat in patterns:
+        for part in pat.split("\n"):
+            try:
+                if fixed:
+                    body = re.escape(part)
+                else:
+                    body = _sed_regex(part, extended).pattern
+                if "w" in flags:
+                    body = rf"\b(?:{body})\b"
+                if "x" in flags:
+                    body = rf"^(?:{body})$"
+                compiled.append(re.compile(body, re.IGNORECASE if "i" in flags else 0))
+            except re.error:
+                return None
+    return GrepSpec(
+        patterns=compiled, invert="v" in flags, count="c" in flags, numbers="n" in flags,
+        only="o" in flags, quiet="q" in flags, list_files="l" in flags, list_missing="L" in flags,
+        recursive=bool({"r", "R"} & flags),
+        with_name=True if "H" in flags else False if "h" in flags else None,
+        files=operands,
+    )
 
 
 # ── sed ─────────────────────────────────────────────────────────────────────
@@ -543,6 +680,16 @@ def _tr(args: list[str], text: str) -> tuple[str, str]:
         squeeze_set = _tr_set(sets[-1]) if (len(sets) > 1 or not delete) else ""
         out = re.sub("(" + "|".join(re.escape(c) for c in squeeze_set) + ")+", lambda m: m.group(0)[0], out) if squeeze_set else out
     return out, "0"
+
+
+def _opt(args: list[str], flag: str, default=None):
+    """Value of a short option given as `-s :` or `-s:`."""
+    for i, a in enumerate(args):
+        if a == flag and i + 1 < len(args):
+            return _unquote(args[i + 1])
+        if a.startswith(flag) and len(a) > len(flag):
+            return _unquote(a[len(flag):])
+    return default
 
 
 def _unquote(token: str) -> str:
